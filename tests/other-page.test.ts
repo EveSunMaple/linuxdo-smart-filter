@@ -1,14 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-
-function installGmStubs(): void {
-  const store: Record<string, unknown> = {};
-  (globalThis as Record<string, unknown>).GM_getValue = (k: string, d: unknown) => (k in store ? store[k] : d);
-  (globalThis as Record<string, unknown>).GM_setValue = (k: string, v: unknown) => {
-    store[k] = v;
-  };
-  (globalThis as Record<string, unknown>).GM_registerMenuCommand = () => 0;
-  (globalThis as Record<string, unknown>).GM_addStyle = () => document.createElement('style');
-}
+import { installGmStubs, waitFor } from './helpers';
 
 async function boot(path: string): Promise<void> {
   window.history.replaceState({}, '', path);
@@ -48,7 +39,6 @@ describe('DOM 兜底仅在列表页生效', () => {
   it('首页（kind=home）的表格行仍会被过滤', async () => {
     await boot('/latest');
     const row = appendRow();
-    await new Promise((r) => setTimeout(r, 200));
-    expect(row.style.display).toBe('none');
+    await waitFor(() => expect(row.style.display).toBe('none'));
   });
 });

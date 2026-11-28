@@ -3,7 +3,7 @@ import { compileRules, decide } from '../src/engine';
 import { defaultLexicons } from '../src/lexicons';
 import { buildCategoryMap, pageContext } from '../src/page';
 import { defaultPresets } from '../src/presets';
-import type { PageInfo, Rule, Topic } from '../src/types';
+import type { PageInfo, Rule, Topic, TopicTag } from '../src/types';
 import { CATEGORY_CHILDREN, CATEGORY_IDS, SAMPLES } from './samples';
 
 function buildMap() {
@@ -141,6 +141,40 @@ describe('规则编译', () => {
     const sub: Topic = { id: 2, title: '求助 请问这个怎么弄', category_id: CATEGORY_CHILDREN.开发调优[0], tags: [] };
     const d = decide(sub, state, homePage, baseCtx);
     expect(d.kind).toBe('filter');
+  });
+});
+
+describe('软过滤的优质词条件', () => {
+  it('软过滤规则使用「优质词 ≥ 1」时编译报错，而不是永远静默不命中', () => {
+    const soft: Rule = {
+      id: 'soft-shield',
+      name: '软过滤+优质词',
+      mode: 'filter',
+      enabled: true,
+      when: { minAsk: 1, minShield: 1 },
+    };
+    const state = compileRules([soft], map);
+    expect(state.errors.get('soft-shield')).toContain('优质词');
+    expect(decide(mkTopic('求推荐 开源 教程', '开发调优', []), state, homePage, baseCtx).kind).toBe('keep');
+  });
+
+  it('硬过滤规则仍可使用「优质词 ≥ 1」', () => {
+    const hard: Rule = {
+      id: 'hard-shield',
+      name: '硬过滤+优质词',
+      mode: 'filter',
+      enabled: true,
+      shieldable: false,
+      when: { minAsk: 1, minShield: 1 },
+    };
+    const state = compileRules([hard], map);
+    expect(state.errors.has('hard-shield')).toBe(false);
+    expect(decide(mkTopic('求推荐 开源 教程', '开发调优', []), state, homePage, baseCtx).kind).toBe('filter');
+  });
+
+  it('主题 tags 不是数组时判定不崩溃', () => {
+    const topic = { id: 3, title: '求推荐 开源项目', category_id: 4, tags: 5 as unknown as TopicTag[] };
+    expect(decide(topic, compileRules(defaultPresets(), map), homePage, baseCtx).kind).toBeDefined();
   });
 });
 

@@ -3,11 +3,18 @@ import { build, context } from 'esbuild';
 
 const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
 
+const stableUrl =
+  'https://raw.githubusercontent.com/EveSunMaple/linuxdo-smart-filter/main/dist/linuxdo-smart-filter.user.js';
+// Nightly builds override version and update URLs via env vars so package.json stays untouched.
+const version = process.env.LD_SF_VERSION || pkg.version;
+const downloadUrl = process.env.LD_SF_DOWNLOAD_URL || stableUrl;
+const updateUrl = process.env.LD_SF_UPDATE_URL || downloadUrl;
+
 const meta = `// ==UserScript==
 // @name         LinuxDo Smart Filter
 // @name:zh-CN   LinuxDo 智能降噪过滤器
 // @namespace    https://github.com/EveSunMaple
-// @version      ${pkg.version}
+// @version      ${version}
 // @description  Filter low-value topics on linux.do by category/tags/title triage, with whitelist protection for quality posts
 // @description:zh-CN  按板块/标签/标题内容分诊过滤 linux.do 低信息量主题，优质帖保护高亮，支持预设与自定义规则
 // @author       EveSunMaple
@@ -19,8 +26,8 @@ const meta = `// ==UserScript==
 // @grant        GM_registerMenuCommand
 // @grant        GM_addStyle
 // @noframes
-// @updateURL    https://raw.githubusercontent.com/EveSunMaple/linuxdo-smart-filter/main/dist/linuxdo-smart-filter.user.js
-// @downloadURL  https://raw.githubusercontent.com/EveSunMaple/linuxdo-smart-filter/main/dist/linuxdo-smart-filter.user.js
+// @updateURL    ${updateUrl}
+// @downloadURL  ${downloadUrl}
 // ==/UserScript==
 `;
 
@@ -34,7 +41,7 @@ const options = {
   legalComments: 'none',
   charset: 'utf8',
   logLevel: 'info',
-  define: { __LDF_VERSION__: JSON.stringify(pkg.version) },
+  define: { __LDF_VERSION__: JSON.stringify(version) },
 };
 
 mkdirSync('dist', { recursive: true });

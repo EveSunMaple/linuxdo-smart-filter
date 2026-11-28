@@ -12,7 +12,7 @@ function build(): HTMLDivElement {
   el.innerHTML =
     '<div class="ldf-drawer-overlay"></div>' +
     '<div class="ldf-drawer-panel" role="dialog" aria-modal="true" aria-label="已过滤主题">' +
-    '<div class="ldf-drawer-header"><span>已过滤 <b class="ldf-drawer-count">0</b></span><button class="ldf-drawer-close" type="button">×</button></div>' +
+    '<div class="ldf-drawer-header"><span>已过滤 <b class="ldf-drawer-count">0</b></span><button class="ldf-drawer-close" type="button" aria-label="关闭">×</button></div>' +
     '<div class="ldf-drawer-body"></div>' +
     '</div>';
   document.body.appendChild(el);
@@ -47,7 +47,8 @@ function render(): void {
       const cat = categoryNameOf(map, t.category_id);
       const catLink = categoryHref(map, t.category_id);
       const tags = (t.tags || []).map((x) => `<span class="ldf-item-badge">${escHtml(x.name)}</span>`).join(' ');
-      const replies = Math.max(0, (t.posts_count || 0) - 1);
+      const replies = Math.max(0, (Number(t.posts_count) || 0) - 1);
+      const views = Number(t.views) || 0;
       const exempted = exemptedIds.includes(t.id);
       return (
         '<div class="ldf-item" data-idx="' +
@@ -68,7 +69,7 @@ function render(): void {
         '<span>回复 ' +
         replies +
         ' · 浏览 ' +
-        (t.views || 0) +
+        views +
         '</span>' +
         '</div>' +
         '<div class="ldf-item-reason">命中「' +
@@ -106,6 +107,7 @@ function refreshIfOpen(): void {
 
 window.addEventListener('ldf:refresh', refreshIfOpen);
 window.addEventListener('ldf:bucket', refreshIfOpen);
+window.addEventListener('ldf:page', refreshIfOpen);
 
 let savedOverflow: string | null = null;
 

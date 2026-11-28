@@ -14,8 +14,8 @@ export function injectStyles(css: string): void {
 
 export function escHtml(s: unknown): string {
   return String(s ?? '').replace(
-    /[&<>"]/g,
-    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c] as string,
+    /[&<>"']/g,
+    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] as string,
   );
 }
 
@@ -24,11 +24,15 @@ export function escAttr(s: unknown): string {
 }
 
 export function toast(msg: string, ms = 2800): void {
+  const parent = document.body || document.documentElement;
+  if (!parent) return;
   let host = document.getElementById('ldf-toast-host');
   if (!host) {
     host = document.createElement('div');
     host.id = 'ldf-toast-host';
-    document.body.appendChild(host);
+    host.setAttribute('role', 'status');
+    host.setAttribute('aria-live', 'polite');
+    parent.appendChild(host);
   }
   const el = document.createElement('div');
   el.className = 'ldf-toast';

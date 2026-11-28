@@ -1,55 +1,84 @@
 import { app } from '../context';
-import { type CategoryRecord, categoryNameOf } from '../page';
+import { hasAnyCondition } from '../engine';
 import { newRuleId, RULE_COLORS } from '../presets';
-import { exportJSON, getConfig, importJSON, resetLexicons, resetPresets } from '../store';
+import { getConfig, importJSON, resetLexicons, resetPresets } from '../store';
 import type { Rule, RuleWhen } from '../types';
-import { escAttr, escHtml, splitList, toast, trapFocus } from './common';
+import { copyText, splitList, toast, trapFocus } from './common';
+import {
+  renderDataTab,
+  renderEditor,
+  renderFooter,
+  renderHeader,
+  renderLexiconsTab,
+  renderRulesTab,
+  renderTabs,
+  type Tab,
+} from './settings-render';
 
-type Tab = 'rules' | 'lexicons' | 'data';
+type FocusHint =
+  | { kind: 'act'; act: string; rowId?: string }
+  | { kind: 'tab'; tab: string }
+  | { kind: 'input'; name: string; value: string }
+  | { kind: 'id'; id: string };
 
 let modal: HTMLDivElement | null = null;
 let tab: Tab = 'rules';
 let editing: Rule | null = null;
 let isNewRule = false;
 let lastFocus: HTMLElement | null = null;
+let keydownAttached = false;
 
-function parents(): CategoryRecord[] {
-  const map = app().getCatMap();
-  if (!map) return [];
-  const out: CategoryRecord[] = [];
-  map.byId.forEach((c) => {
-    if (c.parentId === null) out.push(c);
-  });
-  out.sort((a, b) => a.name.localeCompare(b.name, 'zh'));
-  return out;
+function captureFocusHint(): FocusHint | null {
+  const active = document.activeElement as HTMLElement | null;
+  if (!active || !modal?.contains(active)) return null;
+  const act = active.getAttribute('data-act');
+  if (act) {
+    const row = active.closest<HTMLElement>('.ldf-rule-row');
+    return row?.dataset.id ? { kind: 'act', act, rowId: row.dataset.id } : { kind: 'act', act };
+  }
+  const activeTab = active.getAttribute('data-tab');
+  if (activeTab) return { kind: 'tab', tab: activeTab };
+  if (active instanceof HTMLInputElement && active.name) {
+    return { kind: 'input', name: active.name, value: active.value };
+  }
+  if (active.id) return { kind: 'id', id: active.id };
+  return null;
 }
 
-function summarize(rule: Rule): string {
-  const w = rule.when || {};
-  const parts: string[] = [];
-  if (w.categoryNames?.length) parts.push(`板块：${w.categoryNames.join('/')}`);
-  if (w.tagsAny?.length) parts.push(`标签含：${w.tagsAny.join('/')}`);
-  if (w.tagsNone?.length) parts.push(`标签不含：${w.tagsNone.join('/')}`);
-  if (w.minAsk != null) parts.push(`提问词≥${w.minAsk}`);
-  if (w.minBuzz != null) parts.push(`主题词≥${w.minBuzz}`);
-  if (w.minShield != null) parts.push(`优质词≥${w.minShield}`);
-  if (w.titleMinLen != null || w.titleMaxLen != null)
-    parts.push(`标题长度 ${w.titleMinLen ?? 0}~${w.titleMaxLen ?? '∞'}`);
-  if (w.titleRegexAny?.length) parts.push(`正则×${w.titleRegexAny.length}`);
-  if (rule.mode === 'filter' && rule.shieldable === false) parts.push('硬过滤');
-  const scope = rule.scope;
-  if (scope && scope.type !== 'global') {
-    const scopeText =
-      scope.type === 'home'
-        ? '仅首页流'
-        : '仅板块页' +
-          ((scope.categoryIds || []).length
-            ? `（${(scope.categoryIds || []).map((id) => categoryNameOf(app().getCatMap(), id)).join('/')}）`
-            : '') +
-          (scope.includeHome ? '+首页' : '');
-    parts.push(`作用域：${scopeText}`);
+function restoreFocus(hint: FocusHint | null): void {
+  if (!modal) return;
+  let el: HTMLElement | null = null;
+  if (hint?.kind === 'act') {
+    const scope = hint.rowId
+      ? Array.from(modal.querySelectorAll<HTMLElement>('.ldf-rule-row')).find((r) => r.dataset.id === hint.rowId)
+      : modal;
+    el = scope?.querySelector<HTMLElement>(`[data-act="${hint.act}"]`) ?? null;
+  } else if (hint?.kind === 'tab') {
+    el = Array.from(modal.querySelectorAll<HTMLElement>('[data-tab]')).find((b) => b.dataset.tab === hint.tab) ?? null;
+  } else if (hint?.kind === 'input') {
+    el =
+      Array.from(modal.querySelectorAll<HTMLInputElement>('input')).find(
+        (i) => i.name === hint.name && i.value === hint.value,
+      ) ?? null;
+  } else if (hint?.kind === 'id') {
+    el = modal.querySelector<HTMLElement>(`#${hint.id}`);
   }
-  return parts.join(' · ') || '无条件';
+  (el ?? modal.querySelector<HTMLElement>('.ldf-modal-close'))?.focus();
+}
+
+function onModalKeydown(e: KeyboardEvent): void {
+  if (!modal?.classList.contains('ldf-open')) return;
+  if (e.key === 'Escape') {
+    if (editing !== null) {
+      editing = null;
+      isNewRule = false;
+      renderBox();
+    } else {
+      closeSettings();
+    }
+    return;
+  }
+  trapFocus(modal, e);
 }
 
 function buildModal(): HTMLDivElement {
@@ -59,19 +88,6 @@ function buildModal(): HTMLDivElement {
   document.body.appendChild(el);
   el.addEventListener('click', (e) => {
     if (e.target === el) closeSettings();
-  });
-  el.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') {
-      if (editing !== null) {
-        editing = null;
-        isNewRule = false;
-        renderBox();
-      } else {
-        closeSettings();
-      }
-      return;
-    }
-    trapFocus(el, e);
   });
   modal = el;
   return el;
@@ -86,11 +102,19 @@ export function openSettings(): void {
     lastFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   }
   modal?.classList.add('ldf-open');
+  if (!keydownAttached) {
+    document.addEventListener('keydown', onModalKeydown);
+    keydownAttached = true;
+  }
   modal?.querySelector<HTMLElement>('.ldf-modal-close')?.focus();
 }
 
 export function closeSettings(): void {
   if (modal) modal.classList.remove('ldf-open');
+  if (keydownAttached) {
+    document.removeEventListener('keydown', onModalKeydown);
+    keydownAttached = false;
+  }
   if (lastFocus && document.contains(lastFocus)) lastFocus.focus();
   lastFocus = null;
 }
@@ -104,13 +128,15 @@ function refreshAll(): void {
 function renderBox(): void {
   if (!modal) return;
   const inEditor = editing !== null;
+  const hint = captureFocusHint();
+  const scrollTop = modal.querySelector<HTMLElement>('.ldf-modal-body')?.scrollTop ?? 0;
   modal.innerHTML =
-    '<div class="ldf-modal-box" role="dialog" aria-modal="true">' +
-    renderHeader() +
-    (inEditor ? '' : renderTabs()) +
+    '<div class="ldf-modal-box" role="dialog" aria-modal="true" aria-label="LinuxDo 智能降噪设置">' +
+    renderHeader(inEditor, isNewRule) +
+    (inEditor ? '' : renderTabs(tab)) +
     '<div class="ldf-modal-body">' +
     (inEditor
-      ? renderEditor()
+      ? renderEditor(editing!, isNewRule)
       : tab === 'rules'
         ? renderRulesTab()
         : tab === 'lexicons'
@@ -120,244 +146,9 @@ function renderBox(): void {
     renderFooter(inEditor) +
     '</div>';
   bindBox(inEditor);
-}
-
-function renderHeader(): string {
-  return (
-    '<div class="ldf-modal-header"><div><div class="ldf-modal-title">' +
-    (editing ? (isNewRule ? '新建规则' : '编辑规则') : 'LinuxDo 智能降噪过滤器') +
-    '</div><div class="ldf-modal-sub">' +
-    (editing ? '配置匹配条件与作用范围' : '按板块 / 标签 / 标题内容分诊，命中保护信号的帖子不会被过滤') +
-    '</div></div><button type="button" class="ldf-modal-close" data-act="close">✕</button></div>'
-  );
-}
-
-function renderTabs(): string {
-  const t = (key: Tab, label: string): string =>
-    '<button type="button" class="ldf-tab' +
-    (tab === key ? ' ldf-on' : '') +
-    '" data-tab="' +
-    key +
-    '">' +
-    label +
-    '</button>';
-  return `<div class="ldf-tabs">${t('rules', '规则')}${t('lexicons', '词库')}${t('data', '数据')}</div>`;
-}
-
-function renderRulesTab(): string {
-  const cfg = getConfig();
-  const errors = app().ruleErrors();
-  const rows = cfg.rules
-    .map((r, i) => {
-      const err = errors.get(r.id);
-      const modeChip =
-        r.mode === 'highlight'
-          ? '<span class="ldf-chip ldf-highlight">保护</span><span class="ldf-dot" style="background:' +
-            escAttr(r.color || '#1ca551') +
-            '"></span>'
-          : '<span class="ldf-chip ldf-filter">过滤</span>';
-      return (
-        '<div class="ldf-rule-row" data-id="' +
-        escAttr(r.id) +
-        '">' +
-        '<label class="ldf-switch"><input type="checkbox" data-act="toggle"' +
-        (r.enabled ? ' checked' : '') +
-        '><span class="ldf-slider"></span></label>' +
-        '<div class="ldf-rule-main">' +
-        '<div class="ldf-rule-name">' +
-        '<span class="ldf-chip">#' +
-        (i + 1) +
-        '</span>' +
-        modeChip +
-        escHtml(r.name) +
-        (r.preset ? '<span class="ldf-chip">预设</span>' : '') +
-        (err ? `<span class="ldf-chip ldf-err" title="${escAttr(err)}">⚠ ${escHtml(err)}</span>` : '') +
-        '</div>' +
-        '<div class="ldf-rule-sub">' +
-        escHtml(summarize(r)) +
-        '</div>' +
-        '</div>' +
-        '<button type="button" class="ldf-mini" data-act="up"' +
-        (i === 0 ? ' disabled' : '') +
-        '>↑</button>' +
-        '<button type="button" class="ldf-mini" data-act="down"' +
-        (i === cfg.rules.length - 1 ? ' disabled' : '') +
-        '>↓</button>' +
-        '<button type="button" class="ldf-btn" data-act="edit">编辑</button>' +
-        (r.preset ? '' : '<button type="button" class="ldf-btn ldf-danger" data-act="del">删除</button>') +
-        '</div>'
-      );
-    })
-    .join('');
-  return (
-    '<div class="ldf-toolbar"><button type="button" class="ldf-btn ldf-primary" data-act="add">+ 新建规则</button><span class="ldf-spacer"></span><button type="button" class="ldf-btn" data-act="reset-presets">恢复默认预设</button></div>' +
-    (rows || '<div class="ldf-drawer-empty">暂无规则</div>') +
-    '<div class="ldf-hint">规则按顺序判定：保护（高亮）规则优先于过滤规则；顺序影响保护色的优先级。修改后点击右下角「刷新页面」完全生效。</div>'
-  );
-}
-
-function renderLexiconsTab(): string {
-  const lex = getConfig().lexicons;
-  return (
-    '<div class="ldf-field"><label>提问词库（每行一个，也支持逗号分隔）</label><textarea class="ldf-textarea" id="ldf-lex-ask">' +
-    escHtml(lex.ask.join('\n')) +
-    '</textarea><div class="ldf-hint">标题命中这些词视为「求助/咨询」信号，如：求助、请问、有没有、推荐……留空则仅保留问句结尾判定。</div></div>' +
-    '<div class="ldf-field"><label>主题词库（账号 / 消费 / 风控类）</label><textarea class="ldf-textarea" id="ldf-lex-buzz">' +
-    escHtml(lex.buzz.join('\n')) +
-    '</textarea><div class="ldf-hint">如：账号、额度、KYC、拼车、降智…… 与提问词组合时降噪效果最好。留空则关闭主题词信号。</div></div>' +
-    '<div class="ldf-field"><label>保护词库（优质内容信号）</label><textarea class="ldf-textarea" id="ldf-lex-shield">' +
-    escHtml(lex.shield.join('\n')) +
-    '</textarea><div class="ldf-hint">标题命中这些词的帖子会被视为优质内容，任何可保护的过滤规则都不会误杀它，如：开源、教程、实测、避坑……留空则关闭保护词豁免。</div></div>' +
-    '<div class="ldf-inline"><button type="button" class="ldf-btn ldf-primary" data-act="save-lex">保存词库</button><button type="button" class="ldf-btn" data-act="reset-lex">恢复默认词库</button></div>'
-  );
-}
-
-function renderDataTab(): string {
-  const cfg = getConfig();
-  return (
-    '<div class="ldf-field"><label>导出配置</label><textarea class="ldf-textarea" id="ldf-export" readonly>' +
-    escHtml(exportJSON()) +
-    '</textarea><div class="ldf-inline"><button type="button" class="ldf-btn" data-act="copy-export">复制导出内容</button><span class="ldf-hint">可粘贴保存，或在其他浏览器 / 设备导入。</span></div></div>' +
-    '<div class="ldf-field"><label>导入配置</label><textarea class="ldf-textarea" id="ldf-import" placeholder="粘贴导出的 JSON 后点击导入"></textarea><div class="ldf-inline"><button type="button" class="ldf-btn" data-act="import">导入并覆盖</button></div></div>' +
-    '<div class="ldf-field"><label>豁免名单</label><div class="ldf-hint">被豁免的主题 ID（每行一个）：</div><textarea class="ldf-textarea" id="ldf-ex-ids" style="min-height:60px">' +
-    escHtml((cfg.exemptions.topicIds || []).join('\n')) +
-    '</textarea><div class="ldf-hint" style="margin-top:8px">标题关键词豁免（包含这些词的标题不会被过滤）：</div><textarea class="ldf-textarea" id="ldf-ex-words" style="min-height:60px">' +
-    escHtml((cfg.exemptions.titleKeywords || []).join('\n')) +
-    '</textarea><div class="ldf-inline" style="margin-top:8px"><button type="button" class="ldf-btn ldf-primary" data-act="save-ex">保存豁免名单</button><button type="button" class="ldf-btn" data-act="clear-ex">清空豁免</button></div></div>'
-  );
-}
-
-function renderEditor(): string {
-  const r = editing!;
-  const w: RuleWhen = r.when || {};
-  const map = app().getCatMap();
-  const parentList = parents();
-  const catPicker = (cls: string, selected: string[]): string => {
-    if (!map) return '<div class="ldf-hint">板块映射未就绪（刷新页面后自动加载）</div>';
-    return (
-      '<div class="ldf-cat-list">' +
-      parentList
-        .map(
-          (c) =>
-            '<label class="ldf-cat-item"><input type="checkbox" class="' +
-            cls +
-            '" value="' +
-            escAttr(c.name) +
-            '"' +
-            (selected.includes(c.name) ? ' checked' : '') +
-            '>' +
-            escHtml(c.name) +
-            '</label>',
-        )
-        .join('') +
-      '</div>'
-    );
-  };
-  const scope = r.scope || { type: 'global' as const };
-  const scopeCatPicker =
-    map && parentList.length
-      ? '<div class="ldf-cat-list" id="ldf-e-scopecats" style="display:' +
-        (scope.type === 'category' ? 'flex' : 'none') +
-        '">' +
-        parentList
-          .map(
-            (c) =>
-              '<label class="ldf-cat-item"><input type="checkbox" class="ldf-e-scopecat" value="' +
-              c.id +
-              '"' +
-              ((scope.categoryIds || []).includes(c.id) ? ' checked' : '') +
-              '>' +
-              escHtml(c.name) +
-              '</label>',
-          )
-          .join('') +
-        '</div><label class="ldf-cat-item" id="ldf-e-includehome-wrap" style="display:' +
-        (scope.type === 'category' ? 'inline-flex' : 'none') +
-        ';margin-top:6px"><input type="checkbox" id="ldf-e-includehome"' +
-        (scope.includeHome ? ' checked' : '') +
-        '> 同时作用于首页流</label>'
-      : '';
-  return (
-    '<div class="ldf-field"><label>规则名称</label><input class="ldf-input" id="ldf-e-name" value="' +
-    escAttr(r.name) +
-    '" placeholder="例如：开发调优·求助降噪"></div>' +
-    '<div class="ldf-field"><label>规则类型</label><div class="ldf-inline">' +
-    '<div class="ldf-seg"><label><input type="radio" name="ldf-e-mode" value="filter"' +
-    (r.mode === 'filter' ? ' checked' : '') +
-    '><span>过滤</span></label><label><input type="radio" name="ldf-e-mode" value="highlight"' +
-    (r.mode === 'highlight' ? ' checked' : '') +
-    '><span>保护高亮</span></label></div>' +
-    '<label id="ldf-e-color-wrap" style="display:' +
-    (r.mode === 'highlight' ? 'inline-flex' : 'none') +
-    ';align-items:center;gap:6px;font-size:13px">颜色 <input type="color" id="ldf-e-color" value="' +
-    escAttr(r.color || RULE_COLORS[0]) +
-    '"></label>' +
-    '<label class="ldf-cat-item" id="ldf-e-hard-wrap" style="display:' +
-    (r.mode === 'filter' ? 'inline-flex' : 'none') +
-    ';font-size:13px"><input type="checkbox" id="ldf-e-hard"' +
-    (r.shieldable === false ? ' checked' : '') +
-    '> 硬过滤（保护词也不能豁免）</label>' +
-    '</div><div class="ldf-hint">过滤 = 从列表移除（可勾选硬过滤）；保护高亮 = 永不误杀并标记颜色。</div></div>' +
-    '<div class="ldf-field"><label>作用域（规则在哪些页面生效）</label><div class="ldf-inline">' +
-    '<div class="ldf-seg"><label><input type="radio" name="ldf-e-scope" value="global"' +
-    (scope.type === 'global' ? ' checked' : '') +
-    '><span>全局</span></label><label><input type="radio" name="ldf-e-scope" value="home"' +
-    (scope.type === 'home' ? ' checked' : '') +
-    '><span>仅首页流</span></label><label><input type="radio" name="ldf-e-scope" value="category"' +
-    (scope.type === 'category' ? ' checked' : '') +
-    '><span>指定板块页</span></label></div>' +
-    '</div>' +
-    scopeCatPicker +
-    '</div>' +
-    '<div class="ldf-field"><label>条件 · 所属板块（勾选后自动包含子板块）</label>' +
-    catPicker('ldf-e-cat', w.categoryNames || []) +
-    '</div>' +
-    '<div class="ldf-field"><label>条件 · 标签</label><div class="ldf-inline"><input class="ldf-input" id="ldf-e-tagsany" style="flex:1;min-width:200px" placeholder="包含任一标签（逗号分隔），如：人工智能, 快问快答" value="' +
-    escAttr((w.tagsAny || []).join(', ')) +
-    '"><input class="ldf-input" id="ldf-e-tagsnone" style="flex:1;min-width:200px" placeholder="不包含标签（逗号分隔）" value="' +
-    escAttr((w.tagsNone || []).join(', ')) +
-    '"></div></div>' +
-    '<div class="ldf-field"><label>条件 · 标题信号（留空 = 不限制）</label><div class="ldf-inline">' +
-    '提问词 ≥ <input class="ldf-input ldf-num" id="ldf-e-minask" type="number" min="0" value="' +
-    escAttr(w.minAsk ?? '') +
-    '">' +
-    '主题词 ≥ <input class="ldf-input ldf-num" id="ldf-e-minbuzz" type="number" min="0" value="' +
-    escAttr(w.minBuzz ?? '') +
-    '">' +
-    '优质词 ≥ <input class="ldf-input ldf-num" id="ldf-e-minshield" type="number" min="0" value="' +
-    escAttr(w.minShield ?? '') +
-    '">' +
-    '标题长度 <input class="ldf-input ldf-num" id="ldf-e-minlen" type="number" min="0" placeholder="最小" value="' +
-    escAttr(w.titleMinLen ?? '') +
-    '"> ~ <input class="ldf-input ldf-num" id="ldf-e-maxlen" type="number" min="0" placeholder="最大" value="' +
-    escAttr(w.titleMaxLen ?? '') +
-    '">' +
-    '</div><div class="ldf-hint">信号计数来自「词库」标签页中对应词库的命中数（去重后的词数）。</div></div>' +
-    '<div class="ldf-field"><label>条件 · 标题正则（每行一条，满足任意一条即可）</label><textarea class="ldf-textarea" id="ldf-e-regex" placeholder="例如：^求推荐">' +
-    escHtml((w.titleRegexAny || []).join('\n')) +
-    '</textarea></div>' +
-    '<div class="ldf-inline"><button type="button" class="ldf-btn ldf-primary" data-act="save-rule">保存规则</button><button type="button" class="ldf-btn" data-act="cancel-rule">取消</button>' +
-    (isNewRule ? '' : '<button type="button" class="ldf-btn ldf-danger" data-act="del-in-editor">删除规则</button>') +
-    '</div>'
-  );
-}
-
-function renderFooter(inEditor: boolean): string {
-  const cfg = getConfig();
-  return (
-    '<div class="ldf-modal-footer"><div class="ldf-footer-left">' +
-    '<label class="ldf-cat-item"><input type="checkbox" id="ldf-f-master"' +
-    (cfg.masterEnabled ? ' checked' : '') +
-    '> 启用降噪</label>' +
-    '<label class="ldf-cat-item"><input type="checkbox" id="ldf-f-debug"' +
-    (cfg.debug ? ' checked' : '') +
-    '> 调试日志</label>' +
-    '</div>' +
-    (inEditor
-      ? ''
-      : '<div class="ldf-inline"><button type="button" class="ldf-btn" data-act="reload">刷新页面</button><button type="button" class="ldf-btn ldf-primary" data-act="close">完成</button></div>') +
-    '</div>'
-  );
+  const body = modal.querySelector<HTMLElement>('.ldf-modal-body');
+  if (body) body.scrollTop = scrollTop;
+  if (modal.classList.contains('ldf-open')) restoreFocus(hint);
 }
 
 function findRule(id: string): Rule | undefined {
@@ -366,7 +157,9 @@ function findRule(id: string): Rule | undefined {
 
 function bindBox(inEditor: boolean): void {
   const box = modal!;
-  box.querySelector('[data-act="close"]')?.addEventListener('click', closeSettings);
+  box.querySelectorAll('[data-act="close"]').forEach((btn) => {
+    btn.addEventListener('click', closeSettings);
+  });
   box.querySelectorAll<HTMLButtonElement>('[data-tab]').forEach((b) => {
     b.addEventListener('click', () => {
       tab = b.dataset.tab as Tab;
@@ -414,6 +207,7 @@ function bindRulesTab(): void {
     resetPresets();
     app().recompile();
     renderBox();
+    app().refreshCount();
     toast('预设已恢复');
   });
   box.querySelectorAll<HTMLDivElement>('.ldf-rule-row').forEach((row) => {
@@ -458,14 +252,28 @@ function bindRulesTab(): void {
 
 function bindEditor(): void {
   const box = modal!;
+  const syncMinShield = (): void => {
+    const mode = box.querySelector<HTMLInputElement>('input[name="ldf-e-mode"]:checked')?.value || 'filter';
+    const hard = box.querySelector<HTMLInputElement>('#ldf-e-hard')?.checked === true;
+    const enabled = mode === 'highlight' || hard;
+    const input = box.querySelector<HTMLInputElement>('#ldf-e-minshield');
+    if (input) {
+      input.disabled = !enabled;
+      input.title = enabled ? '' : '软过滤会跳过命中保护词的帖子，此条件不会生效';
+    }
+    const hint = box.querySelector<HTMLElement>('#ldf-e-minshield-hint');
+    if (hint) hint.style.display = enabled ? 'none' : 'block';
+  };
   box.querySelectorAll<HTMLInputElement>('input[name="ldf-e-mode"]').forEach((radio) => {
     radio.addEventListener('change', () => {
       const wrap = box.querySelector<HTMLElement>('#ldf-e-color-wrap');
       if (wrap) wrap.style.display = radio.value === 'highlight' && radio.checked ? 'inline-flex' : 'none';
       const hard = box.querySelector<HTMLElement>('#ldf-e-hard-wrap');
       if (hard) hard.style.display = radio.value === 'filter' && radio.checked ? 'inline-flex' : 'none';
+      syncMinShield();
     });
   });
+  box.querySelector('#ldf-e-hard')?.addEventListener('change', syncMinShield);
   box.querySelectorAll<HTMLInputElement>('input[name="ldf-e-scope"]').forEach((radio) => {
     radio.addEventListener('change', () => {
       const isCat =
@@ -490,6 +298,7 @@ function bindEditor(): void {
     editing = null;
     refreshAll();
   });
+  syncMinShield();
 }
 
 function saveEditor(): void {
@@ -524,8 +333,12 @@ function saveEditor(): void {
   if (minAsk != null) when.minAsk = minAsk;
   const minBuzz = num('#ldf-e-minbuzz');
   if (minBuzz != null) when.minBuzz = minBuzz;
-  const minShield = num('#ldf-e-minshield');
-  if (minShield != null) when.minShield = minShield;
+  const hard = box.querySelector<HTMLInputElement>('#ldf-e-hard')?.checked === true;
+  // 软过滤会跳过命中保护词的帖子，minShield 永远不会命中；保存时直接丢弃，避免死配置。
+  if (mode !== 'filter' || hard) {
+    const minShield = num('#ldf-e-minshield');
+    if (minShield != null) when.minShield = minShield;
+  }
   const minLen = num('#ldf-e-minlen');
   if (minLen != null) when.titleMinLen = minLen;
   const maxLen = num('#ldf-e-maxlen');
@@ -546,17 +359,7 @@ function saveEditor(): void {
     when.titleRegexAny = regexLines;
   }
 
-  const hasCondition =
-    (when.categoryNames && when.categoryNames.length > 0) ||
-    (when.tagsAny && when.tagsAny.length > 0) ||
-    (when.tagsNone && when.tagsNone.length > 0) ||
-    when.minAsk != null ||
-    when.minBuzz != null ||
-    when.minShield != null ||
-    when.titleMaxLen != null ||
-    when.titleMinLen != null ||
-    (when.titleRegexAny && when.titleRegexAny.length > 0);
-  if (!hasCondition) {
+  if (!hasAnyCondition(when)) {
     toast('请至少设置一个匹配条件');
     return;
   }
@@ -566,7 +369,6 @@ function saveEditor(): void {
   }
 
   const rule: Rule = { ...editing!, name, mode, color, when };
-  const hard = box.querySelector<HTMLInputElement>('#ldf-e-hard')?.checked === true;
   if (mode === 'filter' && hard) rule.shieldable = false;
   else delete rule.shieldable;
   if (scopeType === 'global') rule.scope = { type: 'global' };
@@ -615,20 +417,15 @@ function bindDataTab(): void {
     if (!ta) return;
     ta.select();
     try {
-      const ok = document.execCommand('copy');
-      if (ok) {
+      if (document.execCommand('copy')) {
         toast('已复制到剪贴板');
         return;
       }
     } catch {
       /* fallthrough */
     }
-    try {
-      await navigator.clipboard.writeText(ta.value);
-      toast('已复制到剪贴板');
-    } catch {
-      toast('复制失败，请手动全选复制');
-    }
+    if (await copyText(ta.value)) toast('已复制到剪贴板');
+    else toast('复制失败，请手动全选复制');
   });
   box.querySelector('[data-act="import"]')?.addEventListener('click', () => {
     const text = box.querySelector<HTMLTextAreaElement>('#ldf-import')?.value || '';
@@ -642,7 +439,7 @@ function bindDataTab(): void {
       return;
     }
     app().recompile();
-    renderBox();
+    refreshAll();
     toast('配置已导入，刷新页面后生效');
   });
   box.querySelector('[data-act="save-ex"]')?.addEventListener('click', () => {

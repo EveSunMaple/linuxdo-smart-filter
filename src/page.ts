@@ -1,6 +1,8 @@
 import type { PageInfo } from './types';
 
 const HOME_ROUTES = ['latest', 'new', 'unseen', 'hot', 'top', 'read'];
+const SITE_ORIGIN = 'https://linux.do';
+const HOME_ROUTE_RE = new RegExp(`^/(${HOME_ROUTES.join('|')})(\\.json)?(/.*)?$`, 'i');
 
 export interface CategoryRecord {
   id: number;
@@ -15,26 +17,47 @@ export interface CategoryMap {
   childrenOf: Map<number, number[]>;
 }
 
+function periodOf(search: string): string | undefined {
+  return (/[?&]period=([a-z]+)/i.exec(search) || [])[1]?.toLowerCase();
+}
+
+function keyFor(base: string, routeOrFilter: string, search: string): string {
+  const period = routeOrFilter === 'top' ? periodOf(search) : undefined;
+  return period ? `${base}:${period}` : base;
+}
+
 export function pageContext(href: string): PageInfo {
   try {
-    const url = new URL(href, 'https://linux.do/');
+    const url = new URL(href, `${SITE_ORIGIN}/`);
+    // 拦截层只处理本站请求；跨域 URL 即使路径形如 /latest.json 也不改写。
+    if (url.origin !== SITE_ORIGIN) return { kind: 'other', key: 'other' };
     const catParam = /[?&]category=(\d+)/i.exec(url.search);
     if (catParam) {
       const id = parseInt(catParam[1], 10);
-      const f = (/[?&]order=([a-z]+)/i.exec(url.search) || [])[1] || 'latest';
-      return { kind: 'category', categoryId: id, filter: f.toLowerCase(), key: `cat:${id}:${f.toLowerCase()}` };
+      const f = ((/[?&]order=([a-z]+)/i.exec(url.search) || [])[1] || 'latest').toLowerCase();
+      const pg: PageInfo = { kind: 'category', categoryId: id, filter: f, key: '' };
+      pg.key = keyFor(`cat:${id}:${f}`, f, url.search);
+      return pg;
     }
-    if (url.pathname === '/' || url.pathname === '') return { kind: 'home', route: 'latest', key: 'home:latest' };
-    const hm = new RegExp(`^/(${HOME_ROUTES.join('|')})(\\.json)?(/.*)?$`, 'i').exec(url.pathname);
+    if (url.pathname === '/' || url.pathname === '') {
+      const pg: PageInfo = { kind: 'home', route: 'latest', key: '' };
+      pg.key = keyFor('home:latest', 'latest', url.search);
+      return pg;
+    }
+    const hm = HOME_ROUTE_RE.exec(url.pathname);
     if (hm) {
       const route = hm[1].toLowerCase();
-      return { kind: 'home', route, key: `home:${route}` };
+      const pg: PageInfo = { kind: 'home', route, key: '' };
+      pg.key = keyFor(`home:${route}`, route, url.search);
+      return pg;
     }
     const cm = /^\/c\/[^/]+(?:\/[^/]+)?\/(\d+)(?:\/l\/([a-z]+))?/i.exec(url.pathname);
     if (cm) {
       const id = parseInt(cm[1], 10);
       const f = (cm[2] || 'latest').toLowerCase();
-      return { kind: 'category', categoryId: id, filter: f, key: `cat:${id}:${f}` };
+      const pg: PageInfo = { kind: 'category', categoryId: id, filter: f, key: '' };
+      pg.key = keyFor(`cat:${id}:${f}`, f, url.search);
+      return pg;
     }
     return { kind: 'other', key: 'other' };
   } catch {
@@ -72,6 +95,23 @@ export function buildCategoryMap(categories: unknown): CategoryMap | null {
   return { byId, byName, childrenOf };
 }
 
+/** 把板块 id 展开为「自身 + 所有后代」，避免无限递归。 */
+export function expandCategoryIds(ids: number[], map: CategoryMap | null): Set<number> {
+  const out = new Set<number>();
+  if (!map) {
+    for (const id of ids) out.add(id);
+    return out;
+  }
+  const stack = [...ids];
+  while (stack.length) {
+    const id = stack.pop()!;
+    if (out.has(id)) continue;
+    out.add(id);
+    for (const child of map.childrenOf.get(id) || []) stack.push(child);
+  }
+  return out;
+}
+
 export function resolveCategoryNames(
   names: string[],
   map: CategoryMap | null,
@@ -86,13 +126,7 @@ export function resolveCategoryNames(
       continue;
     }
     const root = cands.find((c) => c.parentId === null) || cands[0];
-    const stack = [root.id];
-    while (stack.length) {
-      const id = stack.pop()!;
-      if (ids.has(id)) continue;
-      ids.add(id);
-      for (const child of map.childrenOf.get(id) || []) stack.push(child);
-    }
+    for (const id of expandCategoryIds([root.id], map)) ids.add(id);
   }
   return { ids, missing };
 }
@@ -107,9 +141,11 @@ export function categoryHref(map: CategoryMap | null, id: number): string {
   if (!rec) return '#';
   const parts = [rec.slug || 'category'];
   let cur = rec;
-  while (cur.parentId != null) {
+  const seen = new Set<number>([rec.id]);
+  while (cur.parentId != null && !seen.has(cur.parentId)) {
     const parent = map?.byId.get(cur.parentId);
     if (!parent) break;
+    seen.add(parent.id);
     parts.unshift(parent.slug || 'category');
     cur = parent;
   }

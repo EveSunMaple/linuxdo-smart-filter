@@ -1,6 +1,6 @@
 import { extractSignals, hasTag } from './classify';
-import { type CategoryMap, resolveCategoryNames } from './page';
-import type { Decision, Exemptions, Lexicons, PageInfo, Rule, Signals, Topic } from './types';
+import { type CategoryMap, expandCategoryIds, resolveCategoryNames } from './page';
+import type { Decision, Exemptions, Lexicons, PageInfo, Rule, RuleWhen, Signals, Topic } from './types';
 
 export interface CompiledRule {
   rule: Rule;
@@ -8,6 +8,8 @@ export interface CompiledRule {
   categoryIds: Set<number> | null;
   scopeIds: Set<number> | null;
   regexes: RegExp[];
+  tagsAnyLower: string[];
+  tagsNoneLower: string[];
   compileError?: string;
 }
 
@@ -16,50 +18,70 @@ export interface CompiledState {
   errors: Map<string, string>;
 }
 
+export interface ExemptionIndex {
+  ids: Set<number>;
+  keywords: string[];
+}
+
 export interface DecideCtx {
   lex: Lexicons;
   exemptions: Exemptions;
+  /** 每次列表判定复用的预编译索引；直接传 exemptions 时按次构建。 */
+  index?: ExemptionIndex;
 }
 
-function expandIds(ids: number[], map: CategoryMap | null): Set<number> {
-  const out = new Set<number>();
-  if (!map) {
-    for (const id of ids) out.add(id);
-    return out;
-  }
-  const stack = [...ids];
-  while (stack.length) {
-    const id = stack.pop()!;
-    if (out.has(id)) continue;
-    out.add(id);
-    for (const ch of map.childrenOf.get(id) || []) stack.push(ch);
-  }
-  return out;
+function buildIndex(exemptions: Exemptions): ExemptionIndex {
+  return {
+    ids: new Set(exemptions.topicIds),
+    keywords: exemptions.titleKeywords.filter(Boolean).map((k) => k.toLowerCase()),
+  };
+}
+
+export function createDecideCtx(lex: Lexicons, exemptions: Exemptions): DecideCtx {
+  return { lex, exemptions, index: buildIndex(exemptions) };
+}
+
+export function hasAnyCondition(w: RuleWhen | undefined): boolean {
+  if (!w) return false;
+  return Boolean(
+    (w.categoryNames && w.categoryNames.length > 0) ||
+      (w.tagsAny && w.tagsAny.length > 0) ||
+      (w.tagsNone && w.tagsNone.length > 0) ||
+      w.minAsk != null ||
+      w.minBuzz != null ||
+      w.minShield != null ||
+      w.titleMaxLen != null ||
+      w.titleMinLen != null ||
+      (w.titleRegexAny && w.titleRegexAny.length > 0),
+  );
 }
 
 function compileOne(rule: Rule, index: number, map: CategoryMap | null): CompiledRule {
-  const compiled: CompiledRule = { rule, ruleIndex: index, categoryIds: null, scopeIds: null, regexes: [] };
+  const compiled: CompiledRule = {
+    rule,
+    ruleIndex: index,
+    categoryIds: null,
+    scopeIds: null,
+    regexes: [],
+    tagsAnyLower: [],
+    tagsNoneLower: [],
+  };
   const w = rule.when || {};
-  const hasAnyCondition =
-    (w.categoryNames && w.categoryNames.length > 0) ||
-    (w.tagsAny && w.tagsAny.length > 0) ||
-    (w.tagsNone && w.tagsNone.length > 0) ||
-    w.minAsk != null ||
-    w.minBuzz != null ||
-    w.minShield != null ||
-    w.titleMaxLen != null ||
-    w.titleMinLen != null ||
-    (w.titleRegexAny && w.titleRegexAny.length > 0);
-  if (!hasAnyCondition) {
+  if (!hasAnyCondition(w)) {
     compiled.compileError = '规则没有任何匹配条件';
     return compiled;
   }
+  // 软过滤会在命中保护词时跳过；minShield >= 1 与这个跳过条件互斥，规则永远不可能命中。
+  if (rule.mode === 'filter' && rule.shieldable !== false && w.minShield != null && w.minShield >= 1) {
+    compiled.compileError = '软过滤规则的「优质词 ≥」条件永远不会命中，请改用保护高亮或硬过滤';
+    return compiled;
+  }
   if (w.categoryNames?.length) {
-    const { ids, missing } = resolveCategoryNames(w.categoryNames, map);
     if (!map) {
       compiled.compileError = '板块映射未就绪';
       return compiled;
     }
+    const { ids, missing } = resolveCategoryNames(w.categoryNames, map);
     if (missing.length) {
       compiled.compileError = `找不到板块：${missing.join('、')}`;
       return compiled;
@@ -72,7 +94,7 @@ function compileOne(rule: Rule, index: number, map: CategoryMap | null): Compile
       compiled.compileError = '板块映射未就绪';
       return compiled;
     }
-    compiled.scopeIds = expandIds(scope.categoryIds || [], map);
+    compiled.scopeIds = expandCategoryIds(scope.categoryIds || [], map);
   }
   for (const src of w.titleRegexAny || []) {
     try {
@@ -82,6 +104,8 @@ function compileOne(rule: Rule, index: number, map: CategoryMap | null): Compile
       return compiled;
     }
   }
+  compiled.tagsAnyLower = (w.tagsAny || []).map((t) => t.toLowerCase());
+  compiled.tagsNoneLower = (w.tagsNone || []).map((t) => t.toLowerCase());
   return compiled;
 }
 
@@ -109,20 +133,27 @@ export function ruleAppliesToPage(c: CompiledRule, pg: PageInfo): boolean {
   return false;
 }
 
+const activeRuleCache = new WeakMap<CompiledState, Map<string, boolean>>();
+
 export function pageHasActiveRule(state: CompiledState, pg: PageInfo): boolean {
-  return state.rules.some((c) => c.rule.enabled && !c.compileError && ruleAppliesToPage(c, pg));
+  let cache = activeRuleCache.get(state);
+  if (!cache) {
+    cache = new Map();
+    activeRuleCache.set(state, cache);
+  }
+  const hit = cache.get(pg.key);
+  if (hit !== undefined) return hit;
+  const active = state.rules.some((c) => c.rule.enabled && !c.compileError && ruleAppliesToPage(c, pg));
+  cache.set(pg.key, active);
+  return active;
 }
 
 function matchRule(c: CompiledRule, topic: Topic, sig: Signals): boolean {
   if (c.compileError) return false;
   const w = c.rule.when || {};
   if (c.categoryIds && !c.categoryIds.has(topic.category_id)) return false;
-  if (w.tagsAny?.length) {
-    if (!hasTag(topic, w.tagsAny)) return false;
-  }
-  if (w.tagsNone?.length) {
-    if (hasTag(topic, w.tagsNone)) return false;
-  }
+  if (c.tagsAnyLower.length && !c.tagsAnyLower.some((t) => sig.tagsLower.has(t))) return false;
+  if (c.tagsNoneLower.length && c.tagsNoneLower.some((t) => sig.tagsLower.has(t))) return false;
   if (w.minAsk != null && sig.askHits.length < w.minAsk) return false;
   if (w.minBuzz != null && sig.buzzHits.length < w.minBuzz) return false;
   if (w.minShield != null && sig.shieldHits.length < w.minShield) return false;
@@ -156,12 +187,14 @@ function buildReason(c: CompiledRule, topic: Topic, sig: Signals): string {
 }
 
 export function decide(topic: Topic, state: CompiledState, pg: PageInfo, ctx: DecideCtx): Decision {
-  const ex = ctx.exemptions;
-  if (ex.topicIds.includes(topic.id)) return { kind: 'keep' };
-  const lower = String(topic.title || '').toLowerCase();
-  if (ex.titleKeywords.some((k) => k && lower.includes(k.toLowerCase()))) return { kind: 'keep' };
+  const index = ctx.index ?? buildIndex(ctx.exemptions);
+  if (index.ids.has(topic.id)) return { kind: 'keep' };
 
   const sig = extractSignals(topic, ctx.lex);
+  if (index.keywords.length) {
+    const lower = sig.title.toLowerCase();
+    if (index.keywords.some((k) => lower.includes(k))) return { kind: 'keep' };
+  }
 
   for (const c of state.rules) {
     if (c.rule.mode !== 'filter' || c.rule.shieldable !== false || !c.rule.enabled || c.compileError) continue;

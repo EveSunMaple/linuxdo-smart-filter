@@ -1,23 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-
-function installGmStubs(): Record<string, unknown> {
-  const store: Record<string, unknown> = {};
-  (globalThis as Record<string, unknown>).GM_getValue = (k: string, d: unknown) => (k in store ? store[k] : d);
-  (globalThis as Record<string, unknown>).GM_setValue = (k: string, v: unknown) => {
-    store[k] = v;
-  };
-  (globalThis as Record<string, unknown>).GM_registerMenuCommand = () => 0;
-  (globalThis as Record<string, unknown>).GM_addStyle = (css: string) => {
-    const el = document.createElement('style');
-    el.textContent = css;
-    document.head.appendChild(el);
-    return el;
-  };
-  return store;
-}
+import { installGmStubs, waitFor } from './helpers';
 
 async function boot(html: string): Promise<void> {
-  installGmStubs();
+  installGmStubs({ appendStyles: true });
   (globalThis as Record<string, unknown>).fetch = () => Promise.reject(new Error('offline'));
   document.documentElement.innerHTML = html;
   vi.resetModules();
@@ -100,10 +85,43 @@ describe('启动冒烟', () => {
       '<tr data-topic-id="202" data-category-id="36"><td><a class="title raw-topic-link">正常讨论：上下文管理机制的差异</a></td></tr>';
     body.appendChild(tbody);
     document.body.appendChild(body);
-    await new Promise((r) => setTimeout(r, 120));
     const row201 = document.querySelector('tr[data-topic-id="201"]') as HTMLElement;
     const row202 = document.querySelector('tr[data-topic-id="202"]') as HTMLElement;
-    expect(row201.style.display).toBe('none');
+    await waitFor(() => expect(row201.style.display).toBe('none'));
     expect(row202.style.display).not.toBe('none');
+  });
+
+  it('板块映射晚到时，已按 keep 缓存的 DOM 行会重新判定', async () => {
+    installGmStubs();
+    let releaseSite!: () => void;
+    const siteReady = new Promise<void>((resolve) => {
+      releaseSite = resolve;
+    });
+    (globalThis as Record<string, unknown>).fetch = async (input: RequestInfo | URL) => {
+      if (String(input).includes('/site.json')) {
+        await siteReady;
+        return new Response(JSON.stringify(SITE), { headers: { 'content-type': 'application/json' } });
+      }
+      throw new Error('offline');
+    };
+    document.documentElement.innerHTML = '<head></head><body></body>';
+    vi.resetModules();
+    await import('../src/main');
+    await new Promise((r) => setTimeout(r, 80));
+
+    // 没有板块映射时，「开发调优 + 提问词 ≥ 2」规则编译失败，这一行会先被判为 keep 并缓存。
+    const table = document.createElement('table');
+    const tbody = document.createElement('tbody');
+    tbody.className = 'topic-list-body';
+    tbody.innerHTML =
+      '<tr data-topic-id="205" data-category-id="4"><td><a class="title raw-topic-link">求助 请问 怎么搭建青龙面板</a></td></tr>';
+    table.appendChild(tbody);
+    document.body.appendChild(table);
+    await new Promise((r) => setTimeout(r, 120));
+    const row = document.querySelector('tr[data-topic-id="205"]') as HTMLElement;
+    expect(row.style.display).not.toBe('none');
+
+    releaseSite();
+    await waitFor(() => expect(row.style.display).toBe('none'));
   });
 });

@@ -1,5 +1,5 @@
-import type { CompiledState, DecideCtx } from './engine';
-import { decide, pageHasActiveRule } from './engine';
+import type { CompiledState } from './engine';
+import { createDecideCtx, decide, pageHasActiveRule } from './engine';
 import { buildCategoryMap, type CategoryMap, isFilterablePage, pageContext } from './page';
 import type { Config, FilteredEntry, PageInfo, Topic, TopicTag } from './types';
 
@@ -12,6 +12,7 @@ export interface Host {
   setCatMap(map: CategoryMap): void;
   onCatMapReady(): void;
   onBucketChange(): void;
+  onPageChange(): void;
   log(...args: unknown[]): void;
 }
 
@@ -26,6 +27,7 @@ let currentPage: PageInfo = pageContext(location.href);
 let host: Host | null = null;
 let nativeFetch: typeof fetch | null = null;
 let preloadDone = false;
+let preloadObserver: MutationObserver | null = null;
 let domRaf = 0;
 
 function bucketFor(key: string): Bucket {
@@ -61,7 +63,7 @@ export function currentFilteredEntries(): FilteredEntry[] {
 }
 
 export function filteredCount(): number {
-  return currentFilteredEntries().length;
+  return buckets.get(currentPage.key)?.map.size ?? 0;
 }
 
 export function getCurrentPage(): PageInfo {
@@ -82,7 +84,7 @@ export function processTopicList(
   if (!tl || !Array.isArray(tl.topics)) return null;
   const state = host.getState();
   const cfg = host.getConfig();
-  const ctx = { lex: cfg.lexicons, exemptions: cfg.exemptions };
+  const ctx = createDecideCtx(cfg.lexicons, cfg.exemptions);
 
   const highlights: Array<{ topic: Topic; color: string; rank: number }> = [];
   const kept: Topic[] = [];
@@ -94,9 +96,9 @@ export function processTopicList(
       kept.push(topic);
       continue;
     }
-    const d = decideTopic(topic, state, pg, ctx);
+    const d = decide(topic, state, pg, ctx);
     if (d.kind === 'filter') {
-      addToBucket(pg.key, { topic, ruleName: d.rule.name, reason: d.reason, time: Date.now() });
+      addToBucket(pg.key, { topic, ruleName: d.rule.name, reason: d.reason });
       filtered++;
       if (cfg.debug) host.log('过滤', topic.title, '=>', d.rule.name, d.reason);
     } else if (d.kind === 'highlight') {
@@ -117,6 +119,7 @@ export function processTopicList(
     for (const h of highlights) hlMap.set(h.topic.id, h.color);
   }
 
+  // 产品决定：保护高亮帖置顶展示，避免优质内容被噪声淹没（见 tests/samples.ts 断言）。
   tl.topics = [...highlights.map((h) => h.topic), ...kept];
 
   if (filtered > 0) {
@@ -124,10 +127,6 @@ export function processTopicList(
     if (pg.key === currentPage.key) scheduleDomPass();
   }
   return { kept: kept.length, filtered, highlights: highlights.length };
-}
-
-function decideTopic(topic: Topic, state: CompiledState, pg: PageInfo, ctx: DecideCtx) {
-  return decide(topic, state, pg, ctx);
 }
 
 function looksLikeTopicList(text: string): boolean {
@@ -210,6 +209,7 @@ function domPass(): void {
   const bucket = buckets.get(currentPage.key);
   const hlMap = pageHighlights.get(currentPage.key);
   const decided = decidedFor(currentPage.key);
+  const ctx = createDecideCtx(cfg.lexicons, cfg.exemptions);
   let bucketChanged = false;
 
   document.querySelectorAll<HTMLElement>('tr[data-topic-id]').forEach((row) => {
@@ -231,10 +231,10 @@ function domPass(): void {
     }
     const topic = getDomTopic(row);
     if (!topic) return;
-    const d = decide(topic, state, currentPage, { lex: cfg.lexicons, exemptions: cfg.exemptions });
+    const d = decide(topic, state, currentPage, ctx);
     if (d.kind === 'filter') {
       decided.set(id, { kind: 'filter' });
-      addToBucket(currentPage.key, { topic, ruleName: d.rule.name, reason: d.reason, time: Date.now() });
+      addToBucket(currentPage.key, { topic, ruleName: d.rule.name, reason: d.reason });
       bucketChanged = true;
       hideRow(row);
       if (cfg.debug) host?.log('DOM兜底过滤', topic.title, '=>', d.rule.name, d.reason);
@@ -254,13 +254,14 @@ function domPass(): void {
 
   if (bucketChanged) host.onBucketChange();
 
-  if (bucket?.order.length) {
+  const liveBucket = buckets.get(currentPage.key);
+  if (liveBucket?.order.length) {
     const body = document.querySelector('.topic-list-body');
     if (body) {
       const rows = body.querySelectorAll<HTMLElement>('tr[data-topic-id]');
       const allHidden =
         rows.length > 0 && Array.from(rows).every((r) => r.dataset.ldfHidden === '1' || r.style.display === 'none');
-      if (body.children.length === 0 || allHidden) showSelfEmptyNotice(currentPage.key, bucket.order.length);
+      if (body.children.length === 0 || allHidden) showSelfEmptyNotice(currentPage.key, liveBucket.map.size);
     }
   }
 }
@@ -270,6 +271,15 @@ function showSelfEmptyNotice(key: string, count: number): void {
   if (selfEmptyShown.has(key)) return;
   selfEmptyShown.add(key);
   window.dispatchEvent(new CustomEvent('ldf:self-empty', { detail: { count } }));
+}
+
+function applyCategoryMap(map: CategoryMap): void {
+  if (!host) return;
+  host.setCatMap(map);
+  host.onCatMapReady();
+  // 映射就绪前被判为 keep 的行需要重新判定，否则带板块条件的规则会一直失效。
+  domDecided.clear();
+  scheduleDomPass();
 }
 
 function rewritePreload(script: HTMLScriptElement): void {
@@ -282,10 +292,7 @@ function rewritePreload(script: HTMLScriptElement): void {
     if (siteRaw) {
       const site = typeof siteRaw === 'string' ? JSON.parse(siteRaw) : siteRaw;
       const map = buildCategoryMap((site as { categories?: unknown })?.categories);
-      if (map) {
-        host.setCatMap(map);
-        host.onCatMapReady();
-      }
+      if (map) applyCategoryMap(map);
     }
     const pg = pageContext(location.href);
     currentPage = pg;
@@ -298,6 +305,8 @@ function rewritePreload(script: HTMLScriptElement): void {
     }
     script.textContent = JSON.stringify(outer);
     preloadDone = true;
+    preloadObserver?.disconnect();
+    preloadObserver = null;
   } catch (e) {
     host.log('预载改写失败', e);
   }
@@ -307,9 +316,10 @@ function hookPreload(): void {
   const existing = document.querySelector('script#data-preloaded');
   if (existing) rewritePreload(existing as HTMLScriptElement);
   if (preloadDone) return;
-  const observer = new MutationObserver((mutations) => {
+  preloadObserver = new MutationObserver((mutations) => {
     if (preloadDone) {
-      observer.disconnect();
+      preloadObserver?.disconnect();
+      preloadObserver = null;
       return;
     }
     for (const m of mutations) {
@@ -323,7 +333,17 @@ function hookPreload(): void {
       }
     }
   });
-  observer.observe(document.documentElement || document, { childList: true, subtree: true });
+  preloadObserver.observe(document.documentElement || document, { childList: true, subtree: true });
+}
+
+function copyResponseMeta(target: Response, source: Response): void {
+  try {
+    Object.defineProperty(target, 'url', { value: source.url, configurable: true });
+    Object.defineProperty(target, 'redirected', { value: source.redirected, configurable: true });
+    Object.defineProperty(target, 'type', { value: source.type, configurable: true });
+  } catch {
+    /* 个别环境不允许重定义只读属性，保底继续使用重建后的响应 */
+  }
 }
 
 function hookFetch(): void {
@@ -347,15 +367,17 @@ function hookFetch(): void {
             const obj = JSON.parse(text);
             const r = processTopicList(pg, obj);
             if (!r) return resp;
-            // Response.url 只读无法复制；重建响应时去掉与原始实体长度/编码相关的头
+            // Response.url 只读无法复制；重建响应时去掉与原始实体长度/编码相关的头，并补回元数据。
             const headers = new Headers(resp.headers);
             headers.delete('content-length');
             headers.delete('content-encoding');
-            return new Response(JSON.stringify(obj), {
+            const rebuilt = new Response(JSON.stringify(obj), {
               status: resp.status,
               statusText: resp.statusText,
               headers,
             });
+            copyResponseMeta(rebuilt, resp);
+            return rebuilt;
           } catch (e) {
             host?.log('fetch 过滤失败', e);
             return resp;
@@ -365,74 +387,88 @@ function hookFetch(): void {
   };
 }
 
+interface LdfXhr extends XMLHttpRequest {
+  __ldfUrl?: string;
+  __ldfCache?: string;
+  __ldfPg?: PageInfo | null;
+  __ldfResp?: unknown;
+  __ldfHooked?: boolean;
+}
+
 function hookXHR(): void {
   const XHR = window.XMLHttpRequest;
   const open = XHR.prototype.open;
   const send = XHR.prototype.send;
   const descText = Object.getOwnPropertyDescriptor(XHR.prototype, 'responseText');
   const descResp = Object.getOwnPropertyDescriptor(XHR.prototype, 'response');
-  XHR.prototype.open = function (
-    this: XMLHttpRequest & { __ldfUrl?: string; __ldfCache?: string },
-    method: string,
-    url: string | URL,
-    ...rest: unknown[]
-  ) {
+  if (!descText) return;
+
+  const install = (xhr: LdfXhr): void => {
+    if (xhr.__ldfHooked) return;
+    xhr.__ldfHooked = true;
+    try {
+      Object.defineProperty(xhr, 'responseText', {
+        configurable: true,
+        get(): string {
+          const orig = descText.get?.call(xhr) as string;
+          const pg = xhr.__ldfPg;
+          if (!pg || xhr.readyState !== 4) return orig;
+          if (xhr.__ldfCache !== undefined) return xhr.__ldfCache;
+          if (!looksLikeTopicList(orig)) {
+            xhr.__ldfCache = orig;
+            return orig;
+          }
+          try {
+            const obj = JSON.parse(orig);
+            const r = processTopicList(pg, obj);
+            xhr.__ldfCache = r ? JSON.stringify(obj) : orig;
+          } catch (e) {
+            host?.log('XHR 过滤失败', e);
+            xhr.__ldfCache = orig;
+          }
+          return xhr.__ldfCache ?? orig;
+        },
+      });
+      if (descResp) {
+        Object.defineProperty(xhr, 'response', {
+          configurable: true,
+          get(): unknown {
+            if (xhr.responseType === '' || xhr.responseType === 'text') return xhr.responseText;
+            const raw = descResp.get?.call(xhr);
+            const pg = xhr.__ldfPg;
+            if (!pg || xhr.readyState !== 4 || xhr.responseType !== 'json' || !raw || typeof raw !== 'object') {
+              return raw;
+            }
+            if (xhr.__ldfResp !== undefined) return xhr.__ldfResp;
+            try {
+              processTopicList(pg, raw);
+            } catch (e) {
+              host?.log('XHR JSON 过滤失败', e);
+            }
+            // processTopicList 原地裁剪 topics；缓存同一个对象，避免重复判定。
+            xhr.__ldfResp = raw;
+            return raw;
+          },
+        });
+      }
+    } catch (e) {
+      host?.log('XHR responseText 劫持失败', e);
+    }
+  };
+
+  XHR.prototype.open = function (this: LdfXhr, method: string, url: string | URL, ...rest: unknown[]) {
     this.__ldfUrl = String(url);
     delete this.__ldfCache;
+    delete this.__ldfResp;
+    this.__ldfPg = null;
     return (open as (...args: unknown[]) => void).apply(this, [method, url, ...rest]);
   };
-  XHR.prototype.send = function (
-    this: XMLHttpRequest & { __ldfUrl?: string; __ldfCache?: string },
-    ...args: unknown[]
-  ) {
+
+  XHR.prototype.send = function (this: LdfXhr, ...args: unknown[]) {
     const pg = pageContext(this.__ldfUrl || '');
-    if (host && descText && isFilterablePage(pg) && pageHasActiveRule(host.getState(), pg)) {
-      const xhr = this;
-      const install = (): void => {
-        if (xhr.__ldfCache !== undefined) return;
-        try {
-          Object.defineProperty(xhr, 'responseText', {
-            configurable: true,
-            get(): string {
-              const orig = descText.get?.call(xhr) as string;
-              if (xhr.__ldfCache !== undefined) return xhr.__ldfCache;
-              if (!looksLikeTopicList(orig)) {
-                xhr.__ldfCache = orig;
-                return orig;
-              }
-              try {
-                const obj = JSON.parse(orig);
-                const r = processTopicList(pg, obj);
-                if (!r) {
-                  xhr.__ldfCache = orig;
-                  return orig;
-                }
-                xhr.__ldfCache = JSON.stringify(obj);
-                return xhr.__ldfCache;
-              } catch (e) {
-                host?.log('XHR 过滤失败', e);
-                xhr.__ldfCache = orig;
-                return orig;
-              }
-            },
-          });
-          if (descResp) {
-            Object.defineProperty(xhr, 'response', {
-              configurable: true,
-              get(): unknown {
-                if (xhr.responseType === '' || xhr.responseType === 'text') return xhr.responseText;
-                return descResp.get?.call(xhr);
-              },
-            });
-          }
-        } catch (e) {
-          host?.log('XHR responseText 劫持失败', e);
-        }
-      };
-      xhr.addEventListener('readystatechange', () => {
-        if (xhr.readyState === 4) install();
-      });
-    }
+    this.__ldfPg = host && isFilterablePage(pg) && pageHasActiveRule(host.getState(), pg) ? pg : null;
+    // 在原生 send 之前装好 getter：页面在 readystatechange(4) 里读取也能拿到过滤结果。
+    if (this.__ldfPg) install(this);
     return (send as (...args: unknown[]) => void).apply(this, args);
   };
 }
@@ -445,19 +481,20 @@ function hookDom(): void {
 }
 
 function hookHistory(): void {
+  const notifyPageChange = (): void => {
+    syncCurrentPage();
+    host?.onPageChange();
+    scheduleDomPass();
+  };
   const wrap = (fn: History['pushState']): History['pushState'] =>
     function (this: History, ...args: Parameters<History['pushState']>) {
       const r = fn.apply(this, args);
-      syncCurrentPage();
-      scheduleDomPass();
+      notifyPageChange();
       return r;
     };
   history.pushState = wrap(history.pushState);
   history.replaceState = wrap(history.replaceState);
-  window.addEventListener('popstate', () => {
-    syncCurrentPage();
-    scheduleDomPass();
-  });
+  window.addEventListener('popstate', notifyPageChange);
 }
 
 async function ensureCatMapFallback(h: Host): Promise<void> {
@@ -467,8 +504,7 @@ async function ensureCatMapFallback(h: Host): Promise<void> {
     const site = (await resp.json()) as { categories?: unknown };
     const map = buildCategoryMap(site?.categories);
     if (map) {
-      h.setCatMap(map);
-      h.onCatMapReady();
+      applyCategoryMap(map);
       h.log('已从 /site.json 载入板块映射');
     }
   } catch (e) {

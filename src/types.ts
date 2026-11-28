@@ -72,6 +72,7 @@ export interface Signals {
   askHits: string[];
   buzzHits: string[];
   shieldHits: string[];
+  tagsLower: Set<string>;
 }
 
 export type Decision =
@@ -91,5 +92,4 @@ export interface FilteredEntry {
   topic: Topic;
   ruleName: string;
   reason: string;
-  time: number;
 }

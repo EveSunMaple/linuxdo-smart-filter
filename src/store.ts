@@ -130,11 +130,25 @@ function normalizeRules(x: unknown): Rule[] {
       return typeof id === 'string' && id.length > 0;
     })
     .map(normalizeRule);
-  const byId = new Map(valid.map((r) => [r.id, r]));
-  for (const p of presets) {
-    if (!byId.has(p.id)) valid.push(p);
+  const out: Rule[] = [];
+  const indexById = new Map<string, number>();
+  for (const rule of valid) {
+    const at = indexById.get(rule.id);
+    if (at === undefined) {
+      indexById.set(rule.id, out.length);
+      out.push(rule);
+    } else {
+      // 重复 id：保留首次出现的位置，后出现的定义生效，避免 UI/删除逻辑各看一条。
+      out[at] = rule;
+    }
   }
-  return valid;
+  for (const preset of presets) {
+    if (!indexById.has(preset.id)) {
+      indexById.set(preset.id, out.length);
+      out.push(preset);
+    }
+  }
+  return out;
 }
 
 export function createDefaultConfig(): Config {

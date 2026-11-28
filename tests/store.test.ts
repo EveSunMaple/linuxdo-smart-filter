@@ -1,17 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
+import { installGmStubs } from './helpers';
 
 const KEY = 'ldf_config_v1';
 
-function installGmStubs(initial: unknown): void {
-  const store: Record<string, unknown> = initial === undefined ? {} : { [KEY]: initial };
-  (globalThis as Record<string, unknown>).GM_getValue = (k: string, d: unknown) => (k in store ? store[k] : d);
-  (globalThis as Record<string, unknown>).GM_setValue = (k: string, v: unknown) => {
-    store[k] = v;
-  };
-}
-
 async function loadStore(raw: unknown): Promise<typeof import('../src/store')> {
-  installGmStubs(raw);
+  installGmStubs({ initial: raw === undefined ? {} : { [KEY]: raw } });
   vi.resetModules();
   return await import('../src/store');
 }
@@ -139,5 +132,22 @@ describe('配置归一化 · 规则', () => {
       categoryIds: [],
       includeHome: true,
     });
+  });
+
+  it('重复 id 的规则只保留一条，后出现的定义生效且位置不变', async () => {
+    const store = await loadStore({
+      version: 1,
+      rules: [
+        { id: 'dup', name: '旧定义', mode: 'filter', enabled: true, when: { minAsk: 1 } },
+        { id: 'other', name: '中间规则', mode: 'filter', enabled: true, when: { minAsk: 2 } },
+        { id: 'dup', name: '新定义', mode: 'filter', enabled: true, when: { minAsk: 3 } },
+      ],
+      lexicons: {},
+      exemptions: {},
+    });
+    const rules = store.loadConfig().rules.filter((r) => !r.preset);
+    expect(rules.map((r) => r.id)).toEqual(['dup', 'other']);
+    expect(rules[0].name).toBe('新定义');
+    expect(rules[0].when?.minAsk).toBe(3);
   });
 });

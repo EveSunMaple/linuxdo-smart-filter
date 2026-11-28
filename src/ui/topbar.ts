@@ -46,6 +46,7 @@ function buildGroup(): void {
   countBtn = document.createElement('button');
   countBtn.type = 'button';
   countBtn.className = 'ldf-count-btn';
+  countBtn.setAttribute('aria-live', 'polite');
   countBtn.addEventListener('click', () => {
     const page = getCurrentPage();
     if (isFilterablePage(page)) app().openDrawer();
@@ -87,6 +88,8 @@ function mountTo(container: HTMLElement | null): void {
     (document.body || document.documentElement).appendChild(mountEl);
     debugLog('未找到可见的站点导航栏，顶栏按钮使用浮动模式');
   }
+  // 浮动模式下也观察（可能暂时隐藏的）导航栏，尺寸恢复后自动挂回去。
+  observeContainer(container ?? findHeaderContainer());
   updateCount();
   requestAnimationFrame(() => {
     if (!mountEl || floating) return;
@@ -158,9 +161,32 @@ function onSelfEmpty(e: Event): void {
   tryInsert();
 }
 
+let ensureRaf = 0;
+function scheduleEnsure(): void {
+  if (ensureRaf) return;
+  ensureRaf = requestAnimationFrame(() => {
+    ensureRaf = 0;
+    ensureTopbar();
+  });
+}
+
+let resizeObserver: ResizeObserver | null = null;
+function observeContainer(container: HTMLElement | null): void {
+  if (typeof ResizeObserver === 'undefined') return;
+  resizeObserver?.disconnect();
+  resizeObserver = null;
+  if (!container) return;
+  resizeObserver = new ResizeObserver(() => scheduleEnsure());
+  resizeObserver.observe(container);
+}
+
 export function installTopbarListeners(): void {
   window.addEventListener('ldf:self-empty', onSelfEmpty);
   window.addEventListener('ldf:refresh', updateCount);
+  window.addEventListener('ldf:page', () => {
+    updateCount();
+    scheduleEnsure();
+  });
   const remountIfLost = (): void => {
     if (!mountEl || !document.contains(mountEl)) ensureTopbar();
   };
@@ -177,8 +203,7 @@ export function installTopbarListeners(): void {
   };
   if (document.body) startObserving();
   else document.addEventListener('DOMContentLoaded', startObserving, { once: true });
-  setInterval(ensureTopbar, 15000);
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) ensureTopbar();
+    if (!document.hidden) scheduleEnsure();
   });
 }

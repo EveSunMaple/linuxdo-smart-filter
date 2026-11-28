@@ -1,0 +1,96 @@
+name: Nightly
+
+on:
+  schedule:
+    # 02:00 Asia/Shanghai (UTC+8)
+    - cron: '0 18 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: nightly
+  # Never cancel mid-run: the publish step updates the existing release in place.
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm lint
+      - run: pnpm test
+      - name: Build nightly userscript
+        shell: bash
+        env:
+          ASSET_URL: https://github.com/${{ github.repository }}/releases/download/nightly/linuxdo-smart-filter.user.js
+        run: |
+          set -euo pipefail
+          VERSION="$(node -p "require('./package.json').version").$(date -u +%Y%m%d).${GITHUB_RUN_NUMBER}"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "Building $VERSION"
+          LD_SF_VERSION="$VERSION" \
+          LD_SF_UPDATE_URL="$ASSET_URL" \
+          LD_SF_DOWNLOAD_URL="$ASSET_URL" \
+            pnpm build
+          grep -m1 '^// @version' dist/linuxdo-smart-filter.user.js
+      - name: Publish nightly release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          {
+            echo "Automated nightly build of **LinuxDo Smart Filter**."
+            echo
+            echo "- Version: \`$VERSION\`"
+            echo "- Commit: \`${GITHUB_SHA::7}\`"
+            echo
+            echo "**Install / auto-update:**"
+            echo
+            echo "https://github.com/$GITHUB_REPOSITORY/releases/download/nightly/linuxdo-smart-filter.user.js"
+            echo
+            echo "### Changes since previous nightly"
+            echo
+            if git rev-parse -q --verify refs/tags/nightly >/dev/null; then
+              CHANGES="$(git log --no-merges --pretty='- %s (%h)' nightly..HEAD)"
+              if [ -n "$CHANGES" ]; then
+                echo "$CHANGES"
+              else
+                echo "_No commits since the previous nightly._"
+              fi
+            else
+              echo "_First nightly build._"
+            fi
+          } > "$RUNNER_TEMP/notes.md"
+
+          # Move the nightly tag to this commit first, so the next run's changelog
+          # starts from this build. The release itself is updated in place below:
+          # deleting it would briefly 404 the stable asset URL.
+          git tag -f nightly "$GITHUB_SHA"
+          git push --force origin refs/tags/nightly
+
+          if gh release view nightly >/dev/null 2>&1; then
+            gh release upload nightly dist/linuxdo-smart-filter.user.js --clobber
+            gh release edit nightly \
+              --title "Nightly $VERSION" \
+              --notes-file "$RUNNER_TEMP/notes.md" \
+              --prerelease
+          else
+            gh release create nightly \
+              --target "$GITHUB_SHA" \
+              --title "Nightly $VERSION" \
+              --prerelease \
+              --notes-file "$RUNNER_TEMP/notes.md" \
+              dist/linuxdo-smart-filter.user.js
+          fi

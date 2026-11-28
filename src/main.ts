@@ -61,6 +61,10 @@ function boot(): void {
       updateCount();
       window.dispatchEvent(new Event('ldf:bucket'));
     },
+    onPageChange() {
+      updateCount();
+      window.dispatchEvent(new Event('ldf:page'));
+    },
     log: (...args: unknown[]) => {
       if (getConfig().debug) console.log('%c[LD-SF]', 'color:#3aa', ...args);
     },

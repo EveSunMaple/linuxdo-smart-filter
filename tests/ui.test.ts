@@ -1,35 +1,54 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { installGmStubs, waitFor } from './helpers';
 
 const OPEN_SETTINGS = '打开 LinuxDo 智能降噪设置';
 const OPEN_DRAWER = '查看已过滤列表';
 
-function installGmStubs(): Record<string, () => void> {
-  const store: Record<string, unknown> = {};
-  const commands: Record<string, () => void> = {};
-  (globalThis as Record<string, unknown>).GM_getValue = (k: string, d: unknown) => (k in store ? store[k] : d);
-  (globalThis as Record<string, unknown>).GM_setValue = (k: string, v: unknown) => {
-    store[k] = v;
-  };
-  (globalThis as Record<string, unknown>).GM_registerMenuCommand = (name: string, fn: () => void) => {
-    commands[name] = fn;
-    return 0;
-  };
-  (globalThis as Record<string, unknown>).GM_addStyle = () => document.createElement('style');
-  return commands;
-}
+let removeBootListeners: (() => void) | null = null;
 
 async function boot(path: string): Promise<Record<string, () => void>> {
   window.history.replaceState({}, '', path);
-  const commands = installGmStubs();
+  const { commands } = installGmStubs({ captureCommands: true });
   (globalThis as Record<string, unknown>).fetch = () => Promise.reject(new Error('offline'));
   document.documentElement.innerHTML = '<head></head><body></body>';
   vi.resetModules();
-  await import('../src/main');
+  // 每个测试都会重新 import 模块，旧模块挂在 window 上的监听器和 MutationObserver
+  // 不会随 resetModules 消失。记录本次 boot 注册的副作用，下个测试开始前清掉，
+  // 避免旧顶栏往新文档里重复挂载。
+  const origAdd = window.addEventListener.bind(window);
+  const origRemove = window.removeEventListener.bind(window);
+  const added: Array<[string, EventListenerOrEventListenerObject, boolean | AddEventListenerOptions | undefined]> = [];
+  const observers: MutationObserver[] = [];
+  const OrigMO = globalThis.MutationObserver;
+  window.addEventListener = ((
+    type: string,
+    listener: EventListenerOrEventListenerObject,
+    opts?: boolean | AddEventListenerOptions,
+  ) => {
+    added.push([type, listener, opts]);
+    origAdd(type, listener, opts);
+  }) as typeof window.addEventListener;
+  globalThis.MutationObserver = class extends OrigMO {
+    constructor(cb: MutationCallback) {
+      super(cb);
+      observers.push(this);
+    }
+  };
+  try {
+    await import('../src/main');
+  } finally {
+    window.addEventListener = origAdd as typeof window.addEventListener;
+    globalThis.MutationObserver = OrigMO;
+  }
+  removeBootListeners = () => {
+    for (const [type, listener, opts] of added) origRemove(type, listener, opts);
+    for (const mo of observers) mo.disconnect();
+  };
   await new Promise((r) => setTimeout(r, 80));
   return commands;
 }
 
-function pressEscape(el: Element): void {
+function pressEscape(el: EventTarget): void {
   el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
 }
 
@@ -45,8 +64,15 @@ function appendWaterRow(): void {
 }
 
 describe('弹层交互', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
+    // 先断开旧模块的监听器 / observer，再清空 body；否则清空动作会触发旧 observer，
+    // 它排进 rAF 的补挂任务会落在下一个测试的新文档里，挂出重复顶栏。
+    removeBootListeners?.();
+    removeBootListeners = null;
     document.body.innerHTML = '';
+    // 等两帧：第一帧让旧模块已排队的补挂任务执行，第二帧确保它们全部落在旧 body 上。
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
   });
 
   it('设置面板支持 Escape 关闭，打开时焦点进入弹层', async () => {
@@ -79,7 +105,91 @@ describe('弹层交互', () => {
     expect(drawer.querySelector('.ldf-drawer-count')?.textContent).toBe('0');
 
     appendWaterRow();
-    await new Promise((r) => setTimeout(r, 300));
-    expect(drawer.querySelector('.ldf-drawer-count')?.textContent).toBe('1');
+    await waitFor(() => expect(drawer.querySelector('.ldf-drawer-count')?.textContent).toBe('1'));
+  });
+
+  it('底部「完成」按钮也能关闭设置面板', async () => {
+    const commands = await boot('/latest');
+    commands[OPEN_SETTINGS]();
+    const modal = document.getElementById('ldf-modal') as HTMLElement;
+    const footerClose = Array.from(modal.querySelectorAll<HTMLButtonElement>('[data-act="close"]')).find(
+      (b) => b.textContent === '完成',
+    );
+    expect(footerClose).toBeTruthy();
+    footerClose?.click();
+    expect(modal.classList.contains('ldf-open')).toBe(false);
+  });
+
+  it('调整规则顺序后焦点留在原规则上，Escape 仍然可用', async () => {
+    const commands = await boot('/latest');
+    commands[OPEN_SETTINGS]();
+    const modal = document.getElementById('ldf-modal') as HTMLElement;
+    const row = modal.querySelector<HTMLElement>('.ldf-rule-row[data-id="preset-tag-pure"]');
+    const down = row?.querySelector<HTMLButtonElement>('[data-act="down"]');
+    expect(down).toBeTruthy();
+    down?.focus();
+    expect(document.activeElement).toBe(down);
+
+    down?.click();
+    const focusedRow = (document.activeElement as HTMLElement | null)?.closest('.ldf-rule-row') as HTMLElement | null;
+    expect(focusedRow?.dataset.id).toBe('preset-tag-pure');
+
+    pressEscape(document);
+    expect(modal.classList.contains('ldf-open')).toBe(false);
+  });
+
+  it('焦点不在面板内时 Escape 仍能关闭', async () => {
+    const commands = await boot('/latest');
+    commands[OPEN_SETTINGS]();
+    const modal = document.getElementById('ldf-modal') as HTMLElement;
+    (document.activeElement as HTMLElement | null)?.blur();
+    pressEscape(document);
+    expect(modal.classList.contains('ldf-open')).toBe(false);
+  });
+
+  it('软过滤规则禁用「优质词 ≥」，切到保护高亮或硬过滤后恢复', async () => {
+    const commands = await boot('/latest');
+    commands[OPEN_SETTINGS]();
+    const modal = document.getElementById('ldf-modal') as HTMLElement;
+    const row = modal.querySelector<HTMLElement>('.ldf-rule-row[data-id="preset-dev-ask"]');
+    row?.querySelector<HTMLButtonElement>('[data-act="edit"]')?.click();
+
+    const shield = modal.querySelector<HTMLInputElement>('#ldf-e-minshield');
+    const hint = modal.querySelector<HTMLElement>('#ldf-e-minshield-hint');
+    expect(shield?.disabled).toBe(true);
+    expect(hint?.style.display).toBe('block');
+
+    const highlight = modal.querySelector<HTMLInputElement>('input[name="ldf-e-mode"][value="highlight"]');
+    expect(highlight).toBeTruthy();
+    if (highlight) {
+      highlight.checked = true;
+      highlight.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    expect(shield?.disabled).toBe(false);
+    expect(hint?.style.display).toBe('none');
+
+    const filter = modal.querySelector<HTMLInputElement>('input[name="ldf-e-mode"][value="filter"]');
+    if (filter) {
+      filter.checked = true;
+      filter.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    expect(shield?.disabled).toBe(true);
+    const hard = modal.querySelector<HTMLInputElement>('#ldf-e-hard');
+    if (hard) {
+      hard.checked = true;
+      hard.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    expect(shield?.disabled).toBe(false);
+  });
+
+  it('SPA 导航后顶栏计数立即切换到新页面', async () => {
+    const commands = await boot('/latest');
+    appendWaterRow();
+    await waitFor(() => expect(document.querySelector('.ldf-count-btn')?.textContent).toBe('已过滤 (1)'));
+    expect(document.querySelectorAll('.ldf-count-btn')).toHaveLength(1);
+
+    window.history.pushState({}, '', '/t/topic/12345');
+    await waitFor(() => expect(document.querySelector('.ldf-count-btn')?.textContent).toBe('LinuxDo 降噪'));
+    expect(commands).toBeTruthy();
   });
 });

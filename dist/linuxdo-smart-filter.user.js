@@ -44,35 +44,52 @@
     }
     return re;
   }
-  function matchesWord(titleLower, word) {
-    const w = word.toLowerCase();
-    const re = wordBoundaryRe(w);
-    return re ? re.test(titleLower) : titleLower.includes(w);
+  function matchesWord(titleLower, wordLower) {
+    const re = wordBoundaryRe(wordLower);
+    return re ? re.test(titleLower) : titleLower.includes(wordLower);
   }
-  function collect(titleLower, words) {
+  function collect(titleLower, wordsLower) {
     const hits = [];
-    for (const w of words) {
+    for (const w of wordsLower) {
       if (w && matchesWord(titleLower, w)) hits.push(w);
     }
     return hits;
   }
+  var loweredCache = /* @__PURE__ */ new WeakMap();
+  function lowerLexicons(lex) {
+    let lowered = loweredCache.get(lex);
+    if (!lowered) {
+      const lower = (words) => words.filter(Boolean).map((w) => w.toLowerCase());
+      lowered = { ask: lower(lex.ask), buzz: lower(lex.buzz), shield: lower(lex.shield) };
+      loweredCache.set(lex, lowered);
+    }
+    return lowered;
+  }
   function extractSignals(topic, lex) {
     const title = String(topic.title || "").trim();
     const lower = title.toLowerCase();
-    const askHits = collect(lower, lex.ask);
+    const words = lowerLexicons(lex);
+    const askHits = collect(lower, words.ask);
     if (/[?？]\s*$/.test(title) || /[吗嘛呢]\s*[?？]?$/.test(title)) askHits.push("问句结尾");
+    const tagsLower = /* @__PURE__ */ new Set();
+    if (Array.isArray(topic.tags)) {
+      for (const t of topic.tags) {
+        if (t?.name) tagsLower.add(t.name.toLowerCase());
+      }
+    }
     return {
       title,
       titleLen: [...title].length,
       askHits,
-      buzzHits: collect(lower, lex.buzz),
-      shieldHits: collect(lower, lex.shield)
+      buzzHits: collect(lower, words.buzz),
+      shieldHits: collect(lower, words.shield),
+      tagsLower
     };
   }
   function hasTag(topic, names) {
-    if (!Array.isArray(names) || names.length === 0) return null;
+    if (!Array.isArray(names) || names.length === 0 || !Array.isArray(topic.tags)) return null;
     const set = new Set(names.map((s) => s.toLowerCase()));
-    for (const t of topic.tags || []) {
+    for (const t of topic.tags) {
       if (t?.name && set.has(t.name.toLowerCase())) return t.name;
     }
     return null;
@@ -80,26 +97,46 @@
 
   // src/page.ts
   var HOME_ROUTES = ["latest", "new", "unseen", "hot", "top", "read"];
+  var SITE_ORIGIN = "https://linux.do";
+  var HOME_ROUTE_RE = new RegExp(`^/(${HOME_ROUTES.join("|")})(\\.json)?(/.*)?$`, "i");
+  function periodOf(search) {
+    return (/[?&]period=([a-z]+)/i.exec(search) || [])[1]?.toLowerCase();
+  }
+  function keyFor(base, routeOrFilter, search) {
+    const period = routeOrFilter === "top" ? periodOf(search) : void 0;
+    return period ? `${base}:${period}` : base;
+  }
   function pageContext(href) {
     try {
-      const url = new URL(href, "https://linux.do/");
+      const url = new URL(href, `${SITE_ORIGIN}/`);
+      if (url.origin !== SITE_ORIGIN) return { kind: "other", key: "other" };
       const catParam = /[?&]category=(\d+)/i.exec(url.search);
       if (catParam) {
         const id = parseInt(catParam[1], 10);
-        const f = (/[?&]order=([a-z]+)/i.exec(url.search) || [])[1] || "latest";
-        return { kind: "category", categoryId: id, filter: f.toLowerCase(), key: `cat:${id}:${f.toLowerCase()}` };
+        const f = ((/[?&]order=([a-z]+)/i.exec(url.search) || [])[1] || "latest").toLowerCase();
+        const pg = { kind: "category", categoryId: id, filter: f, key: "" };
+        pg.key = keyFor(`cat:${id}:${f}`, f, url.search);
+        return pg;
       }
-      if (url.pathname === "/" || url.pathname === "") return { kind: "home", route: "latest", key: "home:latest" };
-      const hm = new RegExp(`^/(${HOME_ROUTES.join("|")})(\\.json)?(/.*)?$`, "i").exec(url.pathname);
+      if (url.pathname === "/" || url.pathname === "") {
+        const pg = { kind: "home", route: "latest", key: "" };
+        pg.key = keyFor("home:latest", "latest", url.search);
+        return pg;
+      }
+      const hm = HOME_ROUTE_RE.exec(url.pathname);
       if (hm) {
         const route = hm[1].toLowerCase();
-        return { kind: "home", route, key: `home:${route}` };
+        const pg = { kind: "home", route, key: "" };
+        pg.key = keyFor(`home:${route}`, route, url.search);
+        return pg;
       }
       const cm = /^\/c\/[^/]+(?:\/[^/]+)?\/(\d+)(?:\/l\/([a-z]+))?/i.exec(url.pathname);
       if (cm) {
         const id = parseInt(cm[1], 10);
         const f = (cm[2] || "latest").toLowerCase();
-        return { kind: "category", categoryId: id, filter: f, key: `cat:${id}:${f}` };
+        const pg = { kind: "category", categoryId: id, filter: f, key: "" };
+        pg.key = keyFor(`cat:${id}:${f}`, f, url.search);
+        return pg;
       }
       return { kind: "other", key: "other" };
     } catch {
@@ -134,6 +171,21 @@
     if (!byId.size) return null;
     return { byId, byName, childrenOf };
   }
+  function expandCategoryIds(ids, map) {
+    const out = /* @__PURE__ */ new Set();
+    if (!map) {
+      for (const id of ids) out.add(id);
+      return out;
+    }
+    const stack = [...ids];
+    while (stack.length) {
+      const id = stack.pop();
+      if (out.has(id)) continue;
+      out.add(id);
+      for (const child of map.childrenOf.get(id) || []) stack.push(child);
+    }
+    return out;
+  }
   function resolveCategoryNames(names, map) {
     const ids = /* @__PURE__ */ new Set();
     const missing = [];
@@ -145,13 +197,7 @@
         continue;
       }
       const root = cands.find((c) => c.parentId === null) || cands[0];
-      const stack = [root.id];
-      while (stack.length) {
-        const id = stack.pop();
-        if (ids.has(id)) continue;
-        ids.add(id);
-        for (const child of map.childrenOf.get(id) || []) stack.push(child);
-      }
+      for (const id of expandCategoryIds([root.id], map)) ids.add(id);
     }
     return { ids, missing };
   }
@@ -164,9 +210,11 @@
     if (!rec) return "#";
     const parts = [rec.slug || "category"];
     let cur = rec;
-    while (cur.parentId != null) {
+    const seen = /* @__PURE__ */ new Set([rec.id]);
+    while (cur.parentId != null && !seen.has(cur.parentId)) {
       const parent = map?.byId.get(cur.parentId);
       if (!parent) break;
+      seen.add(parent.id);
       parts.unshift(parent.slug || "category");
       cur = parent;
     }
@@ -174,35 +222,46 @@
   }
 
   // src/engine.ts
-  function expandIds(ids, map) {
-    const out = /* @__PURE__ */ new Set();
-    if (!map) {
-      for (const id of ids) out.add(id);
-      return out;
-    }
-    const stack = [...ids];
-    while (stack.length) {
-      const id = stack.pop();
-      if (out.has(id)) continue;
-      out.add(id);
-      for (const ch of map.childrenOf.get(id) || []) stack.push(ch);
-    }
-    return out;
+  function buildIndex(exemptions) {
+    return {
+      ids: new Set(exemptions.topicIds),
+      keywords: exemptions.titleKeywords.filter(Boolean).map((k) => k.toLowerCase())
+    };
+  }
+  function createDecideCtx(lex, exemptions) {
+    return { lex, exemptions, index: buildIndex(exemptions) };
+  }
+  function hasAnyCondition(w) {
+    if (!w) return false;
+    return Boolean(
+      w.categoryNames && w.categoryNames.length > 0 || w.tagsAny && w.tagsAny.length > 0 || w.tagsNone && w.tagsNone.length > 0 || w.minAsk != null || w.minBuzz != null || w.minShield != null || w.titleMaxLen != null || w.titleMinLen != null || w.titleRegexAny && w.titleRegexAny.length > 0
+    );
   }
   function compileOne(rule, index, map) {
-    const compiled2 = { rule, ruleIndex: index, categoryIds: null, scopeIds: null, regexes: [] };
+    const compiled2 = {
+      rule,
+      ruleIndex: index,
+      categoryIds: null,
+      scopeIds: null,
+      regexes: [],
+      tagsAnyLower: [],
+      tagsNoneLower: []
+    };
     const w = rule.when || {};
-    const hasAnyCondition = w.categoryNames && w.categoryNames.length > 0 || w.tagsAny && w.tagsAny.length > 0 || w.tagsNone && w.tagsNone.length > 0 || w.minAsk != null || w.minBuzz != null || w.minShield != null || w.titleMaxLen != null || w.titleMinLen != null || w.titleRegexAny && w.titleRegexAny.length > 0;
-    if (!hasAnyCondition) {
+    if (!hasAnyCondition(w)) {
       compiled2.compileError = "规则没有任何匹配条件";
       return compiled2;
     }
+    if (rule.mode === "filter" && rule.shieldable !== false && w.minShield != null && w.minShield >= 1) {
+      compiled2.compileError = "软过滤规则的「优质词 ≥」条件永远不会命中，请改用保护高亮或硬过滤";
+      return compiled2;
+    }
     if (w.categoryNames?.length) {
-      const { ids, missing } = resolveCategoryNames(w.categoryNames, map);
       if (!map) {
         compiled2.compileError = "板块映射未就绪";
         return compiled2;
       }
+      const { ids, missing } = resolveCategoryNames(w.categoryNames, map);
       if (missing.length) {
         compiled2.compileError = `找不到板块：${missing.join("、")}`;
         return compiled2;
@@ -215,7 +274,7 @@
         compiled2.compileError = "板块映射未就绪";
         return compiled2;
       }
-      compiled2.scopeIds = expandIds(scope.categoryIds || [], map);
+      compiled2.scopeIds = expandCategoryIds(scope.categoryIds || [], map);
     }
     for (const src of w.titleRegexAny || []) {
       try {
@@ -225,6 +284,8 @@
         return compiled2;
       }
     }
+    compiled2.tagsAnyLower = (w.tagsAny || []).map((t) => t.toLowerCase());
+    compiled2.tagsNoneLower = (w.tagsNone || []).map((t) => t.toLowerCase());
     return compiled2;
   }
   function compileRules(rules, map) {
@@ -249,19 +310,25 @@
     }
     return false;
   }
+  var activeRuleCache = /* @__PURE__ */ new WeakMap();
   function pageHasActiveRule(state, pg) {
-    return state.rules.some((c) => c.rule.enabled && !c.compileError && ruleAppliesToPage(c, pg));
+    let cache = activeRuleCache.get(state);
+    if (!cache) {
+      cache = /* @__PURE__ */ new Map();
+      activeRuleCache.set(state, cache);
+    }
+    const hit = cache.get(pg.key);
+    if (hit !== void 0) return hit;
+    const active = state.rules.some((c) => c.rule.enabled && !c.compileError && ruleAppliesToPage(c, pg));
+    cache.set(pg.key, active);
+    return active;
   }
   function matchRule(c, topic, sig) {
     if (c.compileError) return false;
     const w = c.rule.when || {};
     if (c.categoryIds && !c.categoryIds.has(topic.category_id)) return false;
-    if (w.tagsAny?.length) {
-      if (!hasTag(topic, w.tagsAny)) return false;
-    }
-    if (w.tagsNone?.length) {
-      if (hasTag(topic, w.tagsNone)) return false;
-    }
+    if (c.tagsAnyLower.length && !c.tagsAnyLower.some((t) => sig.tagsLower.has(t))) return false;
+    if (c.tagsNoneLower.length && c.tagsNoneLower.some((t) => sig.tagsLower.has(t))) return false;
     if (w.minAsk != null && sig.askHits.length < w.minAsk) return false;
     if (w.minBuzz != null && sig.buzzHits.length < w.minBuzz) return false;
     if (w.minShield != null && sig.shieldHits.length < w.minShield) return false;
@@ -292,11 +359,13 @@
     return parts.join(" + ") || "条件命中";
   }
   function decide(topic, state, pg, ctx) {
-    const ex = ctx.exemptions;
-    if (ex.topicIds.includes(topic.id)) return { kind: "keep" };
-    const lower = String(topic.title || "").toLowerCase();
-    if (ex.titleKeywords.some((k) => k && lower.includes(k.toLowerCase()))) return { kind: "keep" };
+    const index = ctx.index ?? buildIndex(ctx.exemptions);
+    if (index.ids.has(topic.id)) return { kind: "keep" };
     const sig = extractSignals(topic, ctx.lex);
+    if (index.keywords.length) {
+      const lower = sig.title.toLowerCase();
+      if (index.keywords.some((k) => lower.includes(k))) return { kind: "keep" };
+    }
     for (const c of state.rules) {
       if (c.rule.mode !== "filter" || c.rule.shieldable !== false || !c.rule.enabled || c.compileError) continue;
       if (!ruleAppliesToPage(c, pg)) continue;
@@ -346,6 +415,7 @@
   var host = null;
   var nativeFetch = null;
   var preloadDone = false;
+  var preloadObserver = null;
   var domRaf = 0;
   function bucketFor(key) {
     let b = buckets.get(key);
@@ -377,7 +447,7 @@
     return out;
   }
   function filteredCount() {
-    return currentFilteredEntries().length;
+    return buckets.get(currentPage.key)?.map.size ?? 0;
   }
   function getCurrentPage() {
     return currentPage;
@@ -392,7 +462,7 @@
     if (!tl || !Array.isArray(tl.topics)) return null;
     const state = host.getState();
     const cfg = host.getConfig();
-    const ctx = { lex: cfg.lexicons, exemptions: cfg.exemptions };
+    const ctx = createDecideCtx(cfg.lexicons, cfg.exemptions);
     const highlights = [];
     const kept = [];
     let filtered = 0;
@@ -402,9 +472,9 @@
         kept.push(topic);
         continue;
       }
-      const d = decideTopic(topic, state, pg, ctx);
+      const d = decide(topic, state, pg, ctx);
       if (d.kind === "filter") {
-        addToBucket(pg.key, { topic, ruleName: d.rule.name, reason: d.reason, time: Date.now() });
+        addToBucket(pg.key, { topic, ruleName: d.rule.name, reason: d.reason });
         filtered++;
         if (cfg.debug) host.log("过滤", topic.title, "=>", d.rule.name, d.reason);
       } else if (d.kind === "highlight") {
@@ -429,9 +499,6 @@
       if (pg.key === currentPage.key) scheduleDomPass();
     }
     return { kept: kept.length, filtered, highlights: highlights.length };
-  }
-  function decideTopic(topic, state, pg, ctx) {
-    return decide(topic, state, pg, ctx);
   }
   function looksLikeTopicList(text) {
     return text.indexOf('"topic_list"') !== -1 && text.indexOf('"topics"') !== -1;
@@ -501,6 +568,7 @@
     const bucket = buckets.get(currentPage.key);
     const hlMap = pageHighlights.get(currentPage.key);
     const decided = decidedFor(currentPage.key);
+    const ctx = createDecideCtx(cfg.lexicons, cfg.exemptions);
     let bucketChanged = false;
     document.querySelectorAll("tr[data-topic-id]").forEach((row) => {
       const id = parseInt(row.getAttribute("data-topic-id") || "", 10);
@@ -521,10 +589,10 @@
       }
       const topic = getDomTopic(row);
       if (!topic) return;
-      const d = decide(topic, state, currentPage, { lex: cfg.lexicons, exemptions: cfg.exemptions });
+      const d = decide(topic, state, currentPage, ctx);
       if (d.kind === "filter") {
         decided.set(id, { kind: "filter" });
-        addToBucket(currentPage.key, { topic, ruleName: d.rule.name, reason: d.reason, time: Date.now() });
+        addToBucket(currentPage.key, { topic, ruleName: d.rule.name, reason: d.reason });
         bucketChanged = true;
         hideRow(row);
         if (cfg.debug) host?.log("DOM兜底过滤", topic.title, "=>", d.rule.name, d.reason);
@@ -542,12 +610,13 @@
       }
     });
     if (bucketChanged) host.onBucketChange();
-    if (bucket?.order.length) {
+    const liveBucket = buckets.get(currentPage.key);
+    if (liveBucket?.order.length) {
       const body = document.querySelector(".topic-list-body");
       if (body) {
         const rows = body.querySelectorAll("tr[data-topic-id]");
         const allHidden = rows.length > 0 && Array.from(rows).every((r) => r.dataset.ldfHidden === "1" || r.style.display === "none");
-        if (body.children.length === 0 || allHidden) showSelfEmptyNotice(currentPage.key, bucket.order.length);
+        if (body.children.length === 0 || allHidden) showSelfEmptyNotice(currentPage.key, liveBucket.map.size);
       }
     }
   }
@@ -556,6 +625,13 @@
     if (selfEmptyShown.has(key)) return;
     selfEmptyShown.add(key);
     window.dispatchEvent(new CustomEvent("ldf:self-empty", { detail: { count } }));
+  }
+  function applyCategoryMap(map) {
+    if (!host) return;
+    host.setCatMap(map);
+    host.onCatMapReady();
+    domDecided.clear();
+    scheduleDomPass();
   }
   function rewritePreload(script) {
     if (!host || preloadDone) return;
@@ -567,10 +643,7 @@
       if (siteRaw) {
         const site = typeof siteRaw === "string" ? JSON.parse(siteRaw) : siteRaw;
         const map = buildCategoryMap(site?.categories);
-        if (map) {
-          host.setCatMap(map);
-          host.onCatMapReady();
-        }
+        if (map) applyCategoryMap(map);
       }
       const pg = pageContext(location.href);
       currentPage = pg;
@@ -583,6 +656,8 @@
       }
       script.textContent = JSON.stringify(outer);
       preloadDone = true;
+      preloadObserver?.disconnect();
+      preloadObserver = null;
     } catch (e) {
       host.log("预载改写失败", e);
     }
@@ -591,9 +666,10 @@
     const existing = document.querySelector("script#data-preloaded");
     if (existing) rewritePreload(existing);
     if (preloadDone) return;
-    const observer = new MutationObserver((mutations) => {
+    preloadObserver = new MutationObserver((mutations) => {
       if (preloadDone) {
-        observer.disconnect();
+        preloadObserver?.disconnect();
+        preloadObserver = null;
         return;
       }
       for (const m of mutations) {
@@ -607,7 +683,15 @@
         }
       }
     });
-    observer.observe(document.documentElement || document, { childList: true, subtree: true });
+    preloadObserver.observe(document.documentElement || document, { childList: true, subtree: true });
+  }
+  function copyResponseMeta(target, source) {
+    try {
+      Object.defineProperty(target, "url", { value: source.url, configurable: true });
+      Object.defineProperty(target, "redirected", { value: source.redirected, configurable: true });
+      Object.defineProperty(target, "type", { value: source.type, configurable: true });
+    } catch {
+    }
   }
   function hookFetch() {
     if (typeof nativeFetch !== "function") return;
@@ -630,11 +714,13 @@
             const headers = new Headers(resp.headers);
             headers.delete("content-length");
             headers.delete("content-encoding");
-            return new Response(JSON.stringify(obj), {
+            const rebuilt = new Response(JSON.stringify(obj), {
               status: resp.status,
               statusText: resp.statusText,
               headers
             });
+            copyResponseMeta(rebuilt, resp);
+            return rebuilt;
           } catch (e) {
             host?.log("fetch 过滤失败", e);
             return resp;
@@ -649,60 +735,69 @@
     const send = XHR.prototype.send;
     const descText = Object.getOwnPropertyDescriptor(XHR.prototype, "responseText");
     const descResp = Object.getOwnPropertyDescriptor(XHR.prototype, "response");
+    if (!descText) return;
+    const install = (xhr) => {
+      if (xhr.__ldfHooked) return;
+      xhr.__ldfHooked = true;
+      try {
+        Object.defineProperty(xhr, "responseText", {
+          configurable: true,
+          get() {
+            const orig = descText.get?.call(xhr);
+            const pg = xhr.__ldfPg;
+            if (!pg || xhr.readyState !== 4) return orig;
+            if (xhr.__ldfCache !== void 0) return xhr.__ldfCache;
+            if (!looksLikeTopicList(orig)) {
+              xhr.__ldfCache = orig;
+              return orig;
+            }
+            try {
+              const obj = JSON.parse(orig);
+              const r = processTopicList(pg, obj);
+              xhr.__ldfCache = r ? JSON.stringify(obj) : orig;
+            } catch (e) {
+              host?.log("XHR 过滤失败", e);
+              xhr.__ldfCache = orig;
+            }
+            return xhr.__ldfCache ?? orig;
+          }
+        });
+        if (descResp) {
+          Object.defineProperty(xhr, "response", {
+            configurable: true,
+            get() {
+              if (xhr.responseType === "" || xhr.responseType === "text") return xhr.responseText;
+              const raw = descResp.get?.call(xhr);
+              const pg = xhr.__ldfPg;
+              if (!pg || xhr.readyState !== 4 || xhr.responseType !== "json" || !raw || typeof raw !== "object") {
+                return raw;
+              }
+              if (xhr.__ldfResp !== void 0) return xhr.__ldfResp;
+              try {
+                processTopicList(pg, raw);
+              } catch (e) {
+                host?.log("XHR JSON 过滤失败", e);
+              }
+              xhr.__ldfResp = raw;
+              return raw;
+            }
+          });
+        }
+      } catch (e) {
+        host?.log("XHR responseText 劫持失败", e);
+      }
+    };
     XHR.prototype.open = function(method, url, ...rest) {
       this.__ldfUrl = String(url);
       delete this.__ldfCache;
+      delete this.__ldfResp;
+      this.__ldfPg = null;
       return open.apply(this, [method, url, ...rest]);
     };
     XHR.prototype.send = function(...args) {
       const pg = pageContext(this.__ldfUrl || "");
-      if (host && descText && isFilterablePage(pg) && pageHasActiveRule(host.getState(), pg)) {
-        const xhr = this;
-        const install = () => {
-          if (xhr.__ldfCache !== void 0) return;
-          try {
-            Object.defineProperty(xhr, "responseText", {
-              configurable: true,
-              get() {
-                const orig = descText.get?.call(xhr);
-                if (xhr.__ldfCache !== void 0) return xhr.__ldfCache;
-                if (!looksLikeTopicList(orig)) {
-                  xhr.__ldfCache = orig;
-                  return orig;
-                }
-                try {
-                  const obj = JSON.parse(orig);
-                  const r = processTopicList(pg, obj);
-                  if (!r) {
-                    xhr.__ldfCache = orig;
-                    return orig;
-                  }
-                  xhr.__ldfCache = JSON.stringify(obj);
-                  return xhr.__ldfCache;
-                } catch (e) {
-                  host?.log("XHR 过滤失败", e);
-                  xhr.__ldfCache = orig;
-                  return orig;
-                }
-              }
-            });
-            if (descResp) {
-              Object.defineProperty(xhr, "response", {
-                configurable: true,
-                get() {
-                  if (xhr.responseType === "" || xhr.responseType === "text") return xhr.responseText;
-                  return descResp.get?.call(xhr);
-                }
-              });
-            }
-          } catch (e) {
-            host?.log("XHR responseText 劫持失败", e);
-          }
-        };
-        xhr.addEventListener("readystatechange", () => {
-          if (xhr.readyState === 4) install();
-        });
-      }
+      this.__ldfPg = host && isFilterablePage(pg) && pageHasActiveRule(host.getState(), pg) ? pg : null;
+      if (this.__ldfPg) install(this);
       return send.apply(this, args);
     };
   }
@@ -713,18 +808,19 @@
     else document.addEventListener("DOMContentLoaded", start, { once: true });
   }
   function hookHistory() {
+    const notifyPageChange = () => {
+      syncCurrentPage();
+      host?.onPageChange();
+      scheduleDomPass();
+    };
     const wrap = (fn) => function(...args) {
       const r = fn.apply(this, args);
-      syncCurrentPage();
-      scheduleDomPass();
+      notifyPageChange();
       return r;
     };
     history.pushState = wrap(history.pushState);
     history.replaceState = wrap(history.replaceState);
-    window.addEventListener("popstate", () => {
-      syncCurrentPage();
-      scheduleDomPass();
-    });
+    window.addEventListener("popstate", notifyPageChange);
   }
   async function ensureCatMapFallback(h) {
     if (h.getCatMap()) return;
@@ -733,8 +829,7 @@
       const site = await resp.json();
       const map = buildCategoryMap(site?.categories);
       if (map) {
-        h.setCatMap(map);
-        h.onCatMapReady();
+        applyCategoryMap(map);
         h.log("已从 /site.json 载入板块映射");
       }
     } catch (e) {
@@ -1182,11 +1277,24 @@
       const id = r.id;
       return typeof id === "string" && id.length > 0;
     }).map(normalizeRule);
-    const byId = new Map(valid.map((r) => [r.id, r]));
-    for (const p of presets) {
-      if (!byId.has(p.id)) valid.push(p);
+    const out = [];
+    const indexById = /* @__PURE__ */ new Map();
+    for (const rule of valid) {
+      const at = indexById.get(rule.id);
+      if (at === void 0) {
+        indexById.set(rule.id, out.length);
+        out.push(rule);
+      } else {
+        out[at] = rule;
+      }
     }
-    return valid;
+    for (const preset of presets) {
+      if (!indexById.has(preset.id)) {
+        indexById.set(preset.id, out.length);
+        out.push(preset);
+      }
+    }
+    return out;
   }
   function createDefaultConfig() {
     return {
@@ -1273,19 +1381,23 @@
   }
   function escHtml(s) {
     return String(s ?? "").replace(
-      /[&<>"]/g,
-      (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]
+      /[&<>"']/g,
+      (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]
     );
   }
   function escAttr(s) {
     return escHtml(s);
   }
   function toast(msg, ms = 2800) {
+    const parent = document.body || document.documentElement;
+    if (!parent) return;
     let host2 = document.getElementById("ldf-toast-host");
     if (!host2) {
       host2 = document.createElement("div");
       host2.id = "ldf-toast-host";
-      document.body.appendChild(host2);
+      host2.setAttribute("role", "status");
+      host2.setAttribute("aria-live", "polite");
+      parent.appendChild(host2);
     }
     const el = document.createElement("div");
     el.className = "ldf-toast";
@@ -1299,6 +1411,15 @@
   }
   function splitList(text) {
     return text.split(/[\n,，、]+/).map((s) => s.trim()).filter((s) => s.length > 0);
+  }
+  function copyText(text) {
+    if (navigator.clipboard && window.isSecureContext) {
+      return navigator.clipboard.writeText(text).then(
+        () => true,
+        () => false
+      );
+    }
+    return Promise.resolve(false);
   }
   function trapFocus(container, e) {
     if (e.key !== "Tab") return;
@@ -1329,7 +1450,7 @@
     if (drawer) return drawer;
     const el = document.createElement("div");
     el.id = "ldf-drawer";
-    el.innerHTML = '<div class="ldf-drawer-overlay"></div><div class="ldf-drawer-panel" role="dialog" aria-modal="true" aria-label="已过滤主题"><div class="ldf-drawer-header"><span>已过滤 <b class="ldf-drawer-count">0</b></span><button class="ldf-drawer-close" type="button">×</button></div><div class="ldf-drawer-body"></div></div>';
+    el.innerHTML = '<div class="ldf-drawer-overlay"></div><div class="ldf-drawer-panel" role="dialog" aria-modal="true" aria-label="已过滤主题"><div class="ldf-drawer-header"><span>已过滤 <b class="ldf-drawer-count">0</b></span><button class="ldf-drawer-close" type="button" aria-label="关闭">×</button></div><div class="ldf-drawer-body"></div></div>';
     document.body.appendChild(el);
     drawer = el;
     el.querySelector(".ldf-drawer-overlay")?.addEventListener("click", closeDrawer);
@@ -1360,9 +1481,10 @@
       const cat = categoryNameOf(map, t.category_id);
       const catLink = categoryHref(map, t.category_id);
       const tags = (t.tags || []).map((x) => `<span class="ldf-item-badge">${escHtml(x.name)}</span>`).join(" ");
-      const replies = Math.max(0, (t.posts_count || 0) - 1);
+      const replies = Math.max(0, (Number(t.posts_count) || 0) - 1);
+      const views = Number(t.views) || 0;
       const exempted = exemptedIds.includes(t.id);
-      return '<div class="ldf-item" data-idx="' + i + '"><a class="ldf-item-title" target="_blank" rel="noopener" href="/t/topic/' + t.id + '/1">' + escHtml(t.title) + '</a><div class="ldf-item-meta"><a class="ldf-item-cat" href="' + escAttr(catLink) + '" target="_blank" rel="noopener">' + escHtml(cat) + "</a>" + tags + "<span>回复 " + replies + " · 浏览 " + (t.views || 0) + '</span></div><div class="ldf-item-reason">命中「' + escHtml(e.ruleName) + "」" + (e.reason ? ` · ${escHtml(e.reason)}` : "") + '</div><div class="ldf-item-actions"><button type="button" class="ldf-btn ldf-exempt" data-id="' + t.id + '"' + (exempted ? " disabled" : "") + ">" + (exempted ? "已豁免" : "豁免此帖") + "</button></div></div>";
+      return '<div class="ldf-item" data-idx="' + i + '"><a class="ldf-item-title" target="_blank" rel="noopener" href="/t/topic/' + t.id + '/1">' + escHtml(t.title) + '</a><div class="ldf-item-meta"><a class="ldf-item-cat" href="' + escAttr(catLink) + '" target="_blank" rel="noopener">' + escHtml(cat) + "</a>" + tags + "<span>回复 " + replies + " · 浏览 " + views + '</span></div><div class="ldf-item-reason">命中「' + escHtml(e.ruleName) + "」" + (e.reason ? ` · ${escHtml(e.reason)}` : "") + '</div><div class="ldf-item-actions"><button type="button" class="ldf-btn ldf-exempt" data-id="' + t.id + '"' + (exempted ? " disabled" : "") + ">" + (exempted ? "已豁免" : "豁免此帖") + "</button></div></div>";
     }).join("");
     body.scrollTop = scrollTop;
     body.querySelectorAll(".ldf-exempt").forEach((btn) => {
@@ -1381,6 +1503,7 @@
   }
   window.addEventListener("ldf:refresh", refreshIfOpen);
   window.addEventListener("ldf:bucket", refreshIfOpen);
+  window.addEventListener("ldf:page", refreshIfOpen);
   var savedOverflow = null;
   function openDrawer() {
     const el = build();
@@ -1408,12 +1531,7 @@
     }, 200);
   }
 
-  // src/ui/settings.ts
-  var modal = null;
-  var tab = "rules";
-  var editing = null;
-  var isNewRule = false;
-  var lastFocus2 = null;
+  // src/ui/settings-render.ts
   function parents() {
     const map = app().getCatMap();
     if (!map) return [];
@@ -1444,6 +1562,107 @@
     }
     return parts.join(" · ") || "无条件";
   }
+  function renderHeader(inEditor, isNewRule2) {
+    return '<div class="ldf-modal-header"><div><div class="ldf-modal-title">' + (inEditor ? isNewRule2 ? "新建规则" : "编辑规则" : "LinuxDo 智能降噪过滤器") + '</div><div class="ldf-modal-sub">' + (inEditor ? "配置匹配条件与作用范围" : "按板块 / 标签 / 标题内容分诊，命中保护信号的帖子不会被过滤") + '</div></div><button type="button" class="ldf-modal-close" data-act="close" aria-label="关闭设置">✕</button></div>';
+  }
+  function renderTabs(activeTab) {
+    const t = (key, label) => '<button type="button" role="tab" aria-selected="' + (activeTab === key ? "true" : "false") + '" class="ldf-tab' + (activeTab === key ? " ldf-on" : "") + '" data-tab="' + key + '">' + label + "</button>";
+    return `<div class="ldf-tabs" role="tablist">${t("rules", "规则")}${t("lexicons", "词库")}${t("data", "数据")}</div>`;
+  }
+  function renderRulesTab() {
+    const cfg = getConfig();
+    const errors = app().ruleErrors();
+    const rows = cfg.rules.map((r, i) => {
+      const err = errors.get(r.id);
+      const modeChip = r.mode === "highlight" ? '<span class="ldf-chip ldf-highlight">保护</span><span class="ldf-dot" style="background:' + escAttr(r.color || "#1ca551") + '"></span>' : '<span class="ldf-chip ldf-filter">过滤</span>';
+      return '<div class="ldf-rule-row" data-id="' + escAttr(r.id) + '"><label class="ldf-switch"><input type="checkbox" data-act="toggle" aria-label="' + escAttr(`启用规则：${r.name}`) + '"' + (r.enabled ? " checked" : "") + '><span class="ldf-slider"></span></label><div class="ldf-rule-main"><div class="ldf-rule-name"><span class="ldf-chip">#' + (i + 1) + "</span>" + modeChip + escHtml(r.name) + (r.preset ? '<span class="ldf-chip">预设</span>' : "") + (err ? `<span class="ldf-chip ldf-err" title="${escAttr(err)}">⚠ ${escHtml(err)}</span>` : "") + '</div><div class="ldf-rule-sub">' + escHtml(summarize(r)) + '</div></div><button type="button" class="ldf-mini" data-act="up" title="上移" aria-label="上移"' + (i === 0 ? " disabled" : "") + '>↑</button><button type="button" class="ldf-mini" data-act="down" title="下移" aria-label="下移"' + (i === cfg.rules.length - 1 ? " disabled" : "") + '>↓</button><button type="button" class="ldf-btn" data-act="edit">编辑</button>' + (r.preset ? "" : '<button type="button" class="ldf-btn ldf-danger" data-act="del">删除</button>') + "</div>";
+    }).join("");
+    return '<div class="ldf-toolbar"><button type="button" class="ldf-btn ldf-primary" data-act="add">+ 新建规则</button><span class="ldf-spacer"></span><button type="button" class="ldf-btn" data-act="reset-presets">恢复默认预设</button></div>' + (rows || '<div class="ldf-drawer-empty">暂无规则</div>') + '<div class="ldf-hint">规则按顺序判定：保护（高亮）规则优先于过滤规则；顺序影响保护色的优先级。修改后点击右下角「刷新页面」完全生效。</div>';
+  }
+  function renderLexiconsTab() {
+    const lex = getConfig().lexicons;
+    return '<div class="ldf-field"><label>提问词库（每行一个，也支持逗号分隔）</label><textarea class="ldf-textarea" id="ldf-lex-ask">' + escHtml(lex.ask.join("\n")) + '</textarea><div class="ldf-hint">标题命中这些词视为「求助/咨询」信号，如：求助、请问、有没有、推荐……留空则仅保留问句结尾判定。</div></div><div class="ldf-field"><label>主题词库（账号 / 消费 / 风控类）</label><textarea class="ldf-textarea" id="ldf-lex-buzz">' + escHtml(lex.buzz.join("\n")) + '</textarea><div class="ldf-hint">如：账号、额度、KYC、拼车、降智…… 与提问词组合时降噪效果最好。留空则关闭主题词信号。</div></div><div class="ldf-field"><label>保护词库（优质内容信号）</label><textarea class="ldf-textarea" id="ldf-lex-shield">' + escHtml(lex.shield.join("\n")) + '</textarea><div class="ldf-hint">标题命中这些词的帖子会被视为优质内容，任何可保护的过滤规则都不会误杀它，如：开源、教程、实测、避坑……留空则关闭保护词豁免。</div></div><div class="ldf-inline"><button type="button" class="ldf-btn ldf-primary" data-act="save-lex">保存词库</button><button type="button" class="ldf-btn" data-act="reset-lex">恢复默认词库</button></div>';
+  }
+  function renderDataTab() {
+    const cfg = getConfig();
+    return '<div class="ldf-field"><label>导出配置</label><textarea class="ldf-textarea" id="ldf-export" readonly>' + escHtml(exportJSON()) + '</textarea><div class="ldf-inline"><button type="button" class="ldf-btn" data-act="copy-export">复制导出内容</button><span class="ldf-hint">可粘贴保存，或在其他浏览器 / 设备导入。</span></div></div><div class="ldf-field"><label>导入配置</label><textarea class="ldf-textarea" id="ldf-import" placeholder="粘贴导出的 JSON 后点击导入"></textarea><div class="ldf-inline"><button type="button" class="ldf-btn" data-act="import">导入并覆盖</button></div></div><div class="ldf-field"><label>豁免名单</label><div class="ldf-hint">被豁免的主题 ID（每行一个）：</div><textarea class="ldf-textarea" id="ldf-ex-ids" style="min-height:60px">' + escHtml((cfg.exemptions.topicIds || []).join("\n")) + '</textarea><div class="ldf-hint" style="margin-top:8px">标题关键词豁免（包含这些词的标题不会被过滤）：</div><textarea class="ldf-textarea" id="ldf-ex-words" style="min-height:60px">' + escHtml((cfg.exemptions.titleKeywords || []).join("\n")) + '</textarea><div class="ldf-inline" style="margin-top:8px"><button type="button" class="ldf-btn ldf-primary" data-act="save-ex">保存豁免名单</button><button type="button" class="ldf-btn" data-act="clear-ex">清空豁免</button></div></div>';
+  }
+  function renderEditor(r, isNewRule2) {
+    const w = r.when || {};
+    const map = app().getCatMap();
+    const parentList = parents();
+    const shieldEnabled = r.mode === "highlight" || r.shieldable === false;
+    const catPicker = (cls, selected) => {
+      if (!map) return '<div class="ldf-hint">板块映射未就绪（刷新页面后自动加载）</div>';
+      return '<div class="ldf-cat-list">' + parentList.map(
+        (c) => '<label class="ldf-cat-item"><input type="checkbox" class="' + cls + '" value="' + escAttr(c.name) + '"' + (selected.includes(c.name) ? " checked" : "") + ">" + escHtml(c.name) + "</label>"
+      ).join("") + "</div>";
+    };
+    const scope = r.scope || { type: "global" };
+    const scopeCatPicker = map && parentList.length ? '<div class="ldf-cat-list" id="ldf-e-scopecats" style="display:' + (scope.type === "category" ? "flex" : "none") + '">' + parentList.map(
+      (c) => '<label class="ldf-cat-item"><input type="checkbox" class="ldf-e-scopecat" value="' + c.id + '"' + ((scope.categoryIds || []).includes(c.id) ? " checked" : "") + ">" + escHtml(c.name) + "</label>"
+    ).join("") + '</div><label class="ldf-cat-item" id="ldf-e-includehome-wrap" style="display:' + (scope.type === "category" ? "inline-flex" : "none") + ';margin-top:6px"><input type="checkbox" id="ldf-e-includehome"' + (scope.includeHome ? " checked" : "") + "> 同时作用于首页流</label>" : "";
+    return '<div class="ldf-field"><label>规则名称</label><input class="ldf-input" id="ldf-e-name" value="' + escAttr(r.name) + '" placeholder="例如：开发调优·求助降噪"></div><div class="ldf-field"><label>规则类型</label><div class="ldf-inline"><div class="ldf-seg"><label><input type="radio" name="ldf-e-mode" value="filter"' + (r.mode === "filter" ? " checked" : "") + '><span>过滤</span></label><label><input type="radio" name="ldf-e-mode" value="highlight"' + (r.mode === "highlight" ? " checked" : "") + '><span>保护高亮</span></label></div><label id="ldf-e-color-wrap" style="display:' + (r.mode === "highlight" ? "inline-flex" : "none") + ';align-items:center;gap:6px;font-size:13px">颜色 <input type="color" id="ldf-e-color" value="' + escAttr(r.color || RULE_COLORS[0]) + '"></label><label class="ldf-cat-item" id="ldf-e-hard-wrap" style="display:' + (r.mode === "filter" ? "inline-flex" : "none") + ';font-size:13px"><input type="checkbox" id="ldf-e-hard"' + (r.shieldable === false ? " checked" : "") + '> 硬过滤（保护词也不能豁免）</label></div><div class="ldf-hint">过滤 = 从列表移除（可勾选硬过滤）；保护高亮 = 永不误杀并标记颜色。</div></div><div class="ldf-field"><label>作用域（规则在哪些页面生效）</label><div class="ldf-inline"><div class="ldf-seg"><label><input type="radio" name="ldf-e-scope" value="global"' + (scope.type === "global" ? " checked" : "") + '><span>全局</span></label><label><input type="radio" name="ldf-e-scope" value="home"' + (scope.type === "home" ? " checked" : "") + '><span>仅首页流</span></label><label><input type="radio" name="ldf-e-scope" value="category"' + (scope.type === "category" ? " checked" : "") + "><span>指定板块页</span></label></div></div>" + scopeCatPicker + '</div><div class="ldf-field"><label>条件 · 所属板块（勾选后自动包含子板块）</label>' + catPicker("ldf-e-cat", w.categoryNames || []) + '</div><div class="ldf-field"><label>条件 · 标签</label><div class="ldf-inline"><input class="ldf-input" id="ldf-e-tagsany" style="flex:1;min-width:200px" placeholder="包含任一标签（逗号分隔），如：人工智能, 快问快答" value="' + escAttr((w.tagsAny || []).join(", ")) + '"><input class="ldf-input" id="ldf-e-tagsnone" style="flex:1;min-width:200px" placeholder="不包含标签（逗号分隔）" value="' + escAttr((w.tagsNone || []).join(", ")) + '"></div></div><div class="ldf-field"><label>条件 · 标题信号（留空 = 不限制）</label><div class="ldf-inline">提问词 ≥ <input class="ldf-input ldf-num" id="ldf-e-minask" type="number" min="0" value="' + escAttr(w.minAsk ?? "") + '">主题词 ≥ <input class="ldf-input ldf-num" id="ldf-e-minbuzz" type="number" min="0" value="' + escAttr(w.minBuzz ?? "") + '">优质词 ≥ <input class="ldf-input ldf-num" id="ldf-e-minshield" type="number" min="0"' + (shieldEnabled ? "" : ' disabled title="软过滤会跳过命中保护词的帖子，此条件不会生效"') + ' value="' + escAttr(w.minShield ?? "") + '">标题长度 <input class="ldf-input ldf-num" id="ldf-e-minlen" type="number" min="0" placeholder="最小" value="' + escAttr(w.titleMinLen ?? "") + '"> ~ <input class="ldf-input ldf-num" id="ldf-e-maxlen" type="number" min="0" placeholder="最大" value="' + escAttr(w.titleMaxLen ?? "") + '"></div><div class="ldf-hint">信号计数来自「词库」标签页中对应词库的命中数（去重后的词数）。</div><div class="ldf-hint" id="ldf-e-minshield-hint" style="display:' + (shieldEnabled ? "none" : "block") + '">软过滤会跳过命中保护词的帖子，「优质词 ≥」不会生效；请改用保护高亮或硬过滤。</div></div><div class="ldf-field"><label>条件 · 标题正则（每行一条，满足任意一条即可）</label><textarea class="ldf-textarea" id="ldf-e-regex" placeholder="例如：^求推荐">' + escHtml((w.titleRegexAny || []).join("\n")) + '</textarea></div><div class="ldf-inline"><button type="button" class="ldf-btn ldf-primary" data-act="save-rule">保存规则</button><button type="button" class="ldf-btn" data-act="cancel-rule">取消</button>' + (isNewRule2 ? "" : '<button type="button" class="ldf-btn ldf-danger" data-act="del-in-editor">删除规则</button>') + "</div>";
+  }
+  function renderFooter(inEditor) {
+    const cfg = getConfig();
+    return '<div class="ldf-modal-footer"><div class="ldf-footer-left"><label class="ldf-cat-item"><input type="checkbox" id="ldf-f-master"' + (cfg.masterEnabled ? " checked" : "") + '> 启用降噪</label><label class="ldf-cat-item"><input type="checkbox" id="ldf-f-debug"' + (cfg.debug ? " checked" : "") + "> 调试日志</label></div>" + (inEditor ? "" : '<div class="ldf-inline"><button type="button" class="ldf-btn" data-act="reload">刷新页面</button><button type="button" class="ldf-btn ldf-primary" data-act="close">完成</button></div>') + "</div>";
+  }
+
+  // src/ui/settings.ts
+  var modal = null;
+  var tab = "rules";
+  var editing = null;
+  var isNewRule = false;
+  var lastFocus2 = null;
+  var keydownAttached = false;
+  function captureFocusHint() {
+    const active = document.activeElement;
+    if (!active || !modal?.contains(active)) return null;
+    const act = active.getAttribute("data-act");
+    if (act) {
+      const row = active.closest(".ldf-rule-row");
+      return row?.dataset.id ? { kind: "act", act, rowId: row.dataset.id } : { kind: "act", act };
+    }
+    const activeTab = active.getAttribute("data-tab");
+    if (activeTab) return { kind: "tab", tab: activeTab };
+    if (active instanceof HTMLInputElement && active.name) {
+      return { kind: "input", name: active.name, value: active.value };
+    }
+    if (active.id) return { kind: "id", id: active.id };
+    return null;
+  }
+  function restoreFocus(hint) {
+    if (!modal) return;
+    let el = null;
+    if (hint?.kind === "act") {
+      const scope = hint.rowId ? Array.from(modal.querySelectorAll(".ldf-rule-row")).find((r) => r.dataset.id === hint.rowId) : modal;
+      el = scope?.querySelector(`[data-act="${hint.act}"]`) ?? null;
+    } else if (hint?.kind === "tab") {
+      el = Array.from(modal.querySelectorAll("[data-tab]")).find((b) => b.dataset.tab === hint.tab) ?? null;
+    } else if (hint?.kind === "input") {
+      el = Array.from(modal.querySelectorAll("input")).find(
+        (i) => i.name === hint.name && i.value === hint.value
+      ) ?? null;
+    } else if (hint?.kind === "id") {
+      el = modal.querySelector(`#${hint.id}`);
+    }
+    (el ?? modal.querySelector(".ldf-modal-close"))?.focus();
+  }
+  function onModalKeydown(e) {
+    if (!modal?.classList.contains("ldf-open")) return;
+    if (e.key === "Escape") {
+      if (editing !== null) {
+        editing = null;
+        isNewRule = false;
+        renderBox();
+      } else {
+        closeSettings();
+      }
+      return;
+    }
+    trapFocus(modal, e);
+  }
   function buildModal() {
     if (modal) return modal;
     const el = document.createElement("div");
@@ -1451,19 +1670,6 @@
     document.body.appendChild(el);
     el.addEventListener("click", (e) => {
       if (e.target === el) closeSettings();
-    });
-    el.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") {
-        if (editing !== null) {
-          editing = null;
-          isNewRule = false;
-          renderBox();
-        } else {
-          closeSettings();
-        }
-        return;
-      }
-      trapFocus(el, e);
     });
     modal = el;
     return el;
@@ -1477,10 +1683,18 @@
       lastFocus2 = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     }
     modal?.classList.add("ldf-open");
+    if (!keydownAttached) {
+      document.addEventListener("keydown", onModalKeydown);
+      keydownAttached = true;
+    }
     modal?.querySelector(".ldf-modal-close")?.focus();
   }
   function closeSettings() {
     if (modal) modal.classList.remove("ldf-open");
+    if (keydownAttached) {
+      document.removeEventListener("keydown", onModalKeydown);
+      keydownAttached = false;
+    }
     if (lastFocus2 && document.contains(lastFocus2)) lastFocus2.focus();
     lastFocus2 = null;
   }
@@ -1492,61 +1706,22 @@
   function renderBox() {
     if (!modal) return;
     const inEditor = editing !== null;
-    modal.innerHTML = '<div class="ldf-modal-box" role="dialog" aria-modal="true">' + renderHeader() + (inEditor ? "" : renderTabs()) + '<div class="ldf-modal-body">' + (inEditor ? renderEditor() : tab === "rules" ? renderRulesTab() : tab === "lexicons" ? renderLexiconsTab() : renderDataTab()) + "</div>" + renderFooter(inEditor) + "</div>";
+    const hint = captureFocusHint();
+    const scrollTop = modal.querySelector(".ldf-modal-body")?.scrollTop ?? 0;
+    modal.innerHTML = '<div class="ldf-modal-box" role="dialog" aria-modal="true" aria-label="LinuxDo 智能降噪设置">' + renderHeader(inEditor, isNewRule) + (inEditor ? "" : renderTabs(tab)) + '<div class="ldf-modal-body">' + (inEditor ? renderEditor(editing, isNewRule) : tab === "rules" ? renderRulesTab() : tab === "lexicons" ? renderLexiconsTab() : renderDataTab()) + "</div>" + renderFooter(inEditor) + "</div>";
     bindBox(inEditor);
-  }
-  function renderHeader() {
-    return '<div class="ldf-modal-header"><div><div class="ldf-modal-title">' + (editing ? isNewRule ? "新建规则" : "编辑规则" : "LinuxDo 智能降噪过滤器") + '</div><div class="ldf-modal-sub">' + (editing ? "配置匹配条件与作用范围" : "按板块 / 标签 / 标题内容分诊，命中保护信号的帖子不会被过滤") + '</div></div><button type="button" class="ldf-modal-close" data-act="close">✕</button></div>';
-  }
-  function renderTabs() {
-    const t = (key, label) => '<button type="button" class="ldf-tab' + (tab === key ? " ldf-on" : "") + '" data-tab="' + key + '">' + label + "</button>";
-    return `<div class="ldf-tabs">${t("rules", "规则")}${t("lexicons", "词库")}${t("data", "数据")}</div>`;
-  }
-  function renderRulesTab() {
-    const cfg = getConfig();
-    const errors = app().ruleErrors();
-    const rows = cfg.rules.map((r, i) => {
-      const err = errors.get(r.id);
-      const modeChip = r.mode === "highlight" ? '<span class="ldf-chip ldf-highlight">保护</span><span class="ldf-dot" style="background:' + escAttr(r.color || "#1ca551") + '"></span>' : '<span class="ldf-chip ldf-filter">过滤</span>';
-      return '<div class="ldf-rule-row" data-id="' + escAttr(r.id) + '"><label class="ldf-switch"><input type="checkbox" data-act="toggle"' + (r.enabled ? " checked" : "") + '><span class="ldf-slider"></span></label><div class="ldf-rule-main"><div class="ldf-rule-name"><span class="ldf-chip">#' + (i + 1) + "</span>" + modeChip + escHtml(r.name) + (r.preset ? '<span class="ldf-chip">预设</span>' : "") + (err ? `<span class="ldf-chip ldf-err" title="${escAttr(err)}">⚠ ${escHtml(err)}</span>` : "") + '</div><div class="ldf-rule-sub">' + escHtml(summarize(r)) + '</div></div><button type="button" class="ldf-mini" data-act="up"' + (i === 0 ? " disabled" : "") + '>↑</button><button type="button" class="ldf-mini" data-act="down"' + (i === cfg.rules.length - 1 ? " disabled" : "") + '>↓</button><button type="button" class="ldf-btn" data-act="edit">编辑</button>' + (r.preset ? "" : '<button type="button" class="ldf-btn ldf-danger" data-act="del">删除</button>') + "</div>";
-    }).join("");
-    return '<div class="ldf-toolbar"><button type="button" class="ldf-btn ldf-primary" data-act="add">+ 新建规则</button><span class="ldf-spacer"></span><button type="button" class="ldf-btn" data-act="reset-presets">恢复默认预设</button></div>' + (rows || '<div class="ldf-drawer-empty">暂无规则</div>') + '<div class="ldf-hint">规则按顺序判定：保护（高亮）规则优先于过滤规则；顺序影响保护色的优先级。修改后点击右下角「刷新页面」完全生效。</div>';
-  }
-  function renderLexiconsTab() {
-    const lex = getConfig().lexicons;
-    return '<div class="ldf-field"><label>提问词库（每行一个，也支持逗号分隔）</label><textarea class="ldf-textarea" id="ldf-lex-ask">' + escHtml(lex.ask.join("\n")) + '</textarea><div class="ldf-hint">标题命中这些词视为「求助/咨询」信号，如：求助、请问、有没有、推荐……留空则仅保留问句结尾判定。</div></div><div class="ldf-field"><label>主题词库（账号 / 消费 / 风控类）</label><textarea class="ldf-textarea" id="ldf-lex-buzz">' + escHtml(lex.buzz.join("\n")) + '</textarea><div class="ldf-hint">如：账号、额度、KYC、拼车、降智…… 与提问词组合时降噪效果最好。留空则关闭主题词信号。</div></div><div class="ldf-field"><label>保护词库（优质内容信号）</label><textarea class="ldf-textarea" id="ldf-lex-shield">' + escHtml(lex.shield.join("\n")) + '</textarea><div class="ldf-hint">标题命中这些词的帖子会被视为优质内容，任何可保护的过滤规则都不会误杀它，如：开源、教程、实测、避坑……留空则关闭保护词豁免。</div></div><div class="ldf-inline"><button type="button" class="ldf-btn ldf-primary" data-act="save-lex">保存词库</button><button type="button" class="ldf-btn" data-act="reset-lex">恢复默认词库</button></div>';
-  }
-  function renderDataTab() {
-    const cfg = getConfig();
-    return '<div class="ldf-field"><label>导出配置</label><textarea class="ldf-textarea" id="ldf-export" readonly>' + escHtml(exportJSON()) + '</textarea><div class="ldf-inline"><button type="button" class="ldf-btn" data-act="copy-export">复制导出内容</button><span class="ldf-hint">可粘贴保存，或在其他浏览器 / 设备导入。</span></div></div><div class="ldf-field"><label>导入配置</label><textarea class="ldf-textarea" id="ldf-import" placeholder="粘贴导出的 JSON 后点击导入"></textarea><div class="ldf-inline"><button type="button" class="ldf-btn" data-act="import">导入并覆盖</button></div></div><div class="ldf-field"><label>豁免名单</label><div class="ldf-hint">被豁免的主题 ID（每行一个）：</div><textarea class="ldf-textarea" id="ldf-ex-ids" style="min-height:60px">' + escHtml((cfg.exemptions.topicIds || []).join("\n")) + '</textarea><div class="ldf-hint" style="margin-top:8px">标题关键词豁免（包含这些词的标题不会被过滤）：</div><textarea class="ldf-textarea" id="ldf-ex-words" style="min-height:60px">' + escHtml((cfg.exemptions.titleKeywords || []).join("\n")) + '</textarea><div class="ldf-inline" style="margin-top:8px"><button type="button" class="ldf-btn ldf-primary" data-act="save-ex">保存豁免名单</button><button type="button" class="ldf-btn" data-act="clear-ex">清空豁免</button></div></div>';
-  }
-  function renderEditor() {
-    const r = editing;
-    const w = r.when || {};
-    const map = app().getCatMap();
-    const parentList = parents();
-    const catPicker = (cls, selected) => {
-      if (!map) return '<div class="ldf-hint">板块映射未就绪（刷新页面后自动加载）</div>';
-      return '<div class="ldf-cat-list">' + parentList.map(
-        (c) => '<label class="ldf-cat-item"><input type="checkbox" class="' + cls + '" value="' + escAttr(c.name) + '"' + (selected.includes(c.name) ? " checked" : "") + ">" + escHtml(c.name) + "</label>"
-      ).join("") + "</div>";
-    };
-    const scope = r.scope || { type: "global" };
-    const scopeCatPicker = map && parentList.length ? '<div class="ldf-cat-list" id="ldf-e-scopecats" style="display:' + (scope.type === "category" ? "flex" : "none") + '">' + parentList.map(
-      (c) => '<label class="ldf-cat-item"><input type="checkbox" class="ldf-e-scopecat" value="' + c.id + '"' + ((scope.categoryIds || []).includes(c.id) ? " checked" : "") + ">" + escHtml(c.name) + "</label>"
-    ).join("") + '</div><label class="ldf-cat-item" id="ldf-e-includehome-wrap" style="display:' + (scope.type === "category" ? "inline-flex" : "none") + ';margin-top:6px"><input type="checkbox" id="ldf-e-includehome"' + (scope.includeHome ? " checked" : "") + "> 同时作用于首页流</label>" : "";
-    return '<div class="ldf-field"><label>规则名称</label><input class="ldf-input" id="ldf-e-name" value="' + escAttr(r.name) + '" placeholder="例如：开发调优·求助降噪"></div><div class="ldf-field"><label>规则类型</label><div class="ldf-inline"><div class="ldf-seg"><label><input type="radio" name="ldf-e-mode" value="filter"' + (r.mode === "filter" ? " checked" : "") + '><span>过滤</span></label><label><input type="radio" name="ldf-e-mode" value="highlight"' + (r.mode === "highlight" ? " checked" : "") + '><span>保护高亮</span></label></div><label id="ldf-e-color-wrap" style="display:' + (r.mode === "highlight" ? "inline-flex" : "none") + ';align-items:center;gap:6px;font-size:13px">颜色 <input type="color" id="ldf-e-color" value="' + escAttr(r.color || RULE_COLORS[0]) + '"></label><label class="ldf-cat-item" id="ldf-e-hard-wrap" style="display:' + (r.mode === "filter" ? "inline-flex" : "none") + ';font-size:13px"><input type="checkbox" id="ldf-e-hard"' + (r.shieldable === false ? " checked" : "") + '> 硬过滤（保护词也不能豁免）</label></div><div class="ldf-hint">过滤 = 从列表移除（可勾选硬过滤）；保护高亮 = 永不误杀并标记颜色。</div></div><div class="ldf-field"><label>作用域（规则在哪些页面生效）</label><div class="ldf-inline"><div class="ldf-seg"><label><input type="radio" name="ldf-e-scope" value="global"' + (scope.type === "global" ? " checked" : "") + '><span>全局</span></label><label><input type="radio" name="ldf-e-scope" value="home"' + (scope.type === "home" ? " checked" : "") + '><span>仅首页流</span></label><label><input type="radio" name="ldf-e-scope" value="category"' + (scope.type === "category" ? " checked" : "") + "><span>指定板块页</span></label></div></div>" + scopeCatPicker + '</div><div class="ldf-field"><label>条件 · 所属板块（勾选后自动包含子板块）</label>' + catPicker("ldf-e-cat", w.categoryNames || []) + '</div><div class="ldf-field"><label>条件 · 标签</label><div class="ldf-inline"><input class="ldf-input" id="ldf-e-tagsany" style="flex:1;min-width:200px" placeholder="包含任一标签（逗号分隔），如：人工智能, 快问快答" value="' + escAttr((w.tagsAny || []).join(", ")) + '"><input class="ldf-input" id="ldf-e-tagsnone" style="flex:1;min-width:200px" placeholder="不包含标签（逗号分隔）" value="' + escAttr((w.tagsNone || []).join(", ")) + '"></div></div><div class="ldf-field"><label>条件 · 标题信号（留空 = 不限制）</label><div class="ldf-inline">提问词 ≥ <input class="ldf-input ldf-num" id="ldf-e-minask" type="number" min="0" value="' + escAttr(w.minAsk ?? "") + '">主题词 ≥ <input class="ldf-input ldf-num" id="ldf-e-minbuzz" type="number" min="0" value="' + escAttr(w.minBuzz ?? "") + '">优质词 ≥ <input class="ldf-input ldf-num" id="ldf-e-minshield" type="number" min="0" value="' + escAttr(w.minShield ?? "") + '">标题长度 <input class="ldf-input ldf-num" id="ldf-e-minlen" type="number" min="0" placeholder="最小" value="' + escAttr(w.titleMinLen ?? "") + '"> ~ <input class="ldf-input ldf-num" id="ldf-e-maxlen" type="number" min="0" placeholder="最大" value="' + escAttr(w.titleMaxLen ?? "") + '"></div><div class="ldf-hint">信号计数来自「词库」标签页中对应词库的命中数（去重后的词数）。</div></div><div class="ldf-field"><label>条件 · 标题正则（每行一条，满足任意一条即可）</label><textarea class="ldf-textarea" id="ldf-e-regex" placeholder="例如：^求推荐">' + escHtml((w.titleRegexAny || []).join("\n")) + '</textarea></div><div class="ldf-inline"><button type="button" class="ldf-btn ldf-primary" data-act="save-rule">保存规则</button><button type="button" class="ldf-btn" data-act="cancel-rule">取消</button>' + (isNewRule ? "" : '<button type="button" class="ldf-btn ldf-danger" data-act="del-in-editor">删除规则</button>') + "</div>";
-  }
-  function renderFooter(inEditor) {
-    const cfg = getConfig();
-    return '<div class="ldf-modal-footer"><div class="ldf-footer-left"><label class="ldf-cat-item"><input type="checkbox" id="ldf-f-master"' + (cfg.masterEnabled ? " checked" : "") + '> 启用降噪</label><label class="ldf-cat-item"><input type="checkbox" id="ldf-f-debug"' + (cfg.debug ? " checked" : "") + "> 调试日志</label></div>" + (inEditor ? "" : '<div class="ldf-inline"><button type="button" class="ldf-btn" data-act="reload">刷新页面</button><button type="button" class="ldf-btn ldf-primary" data-act="close">完成</button></div>') + "</div>";
+    const body = modal.querySelector(".ldf-modal-body");
+    if (body) body.scrollTop = scrollTop;
+    if (modal.classList.contains("ldf-open")) restoreFocus(hint);
   }
   function findRule(id) {
     return getConfig().rules.find((r) => r.id === id);
   }
   function bindBox(inEditor) {
     const box = modal;
-    box.querySelector('[data-act="close"]')?.addEventListener("click", closeSettings);
+    box.querySelectorAll('[data-act="close"]').forEach((btn) => {
+      btn.addEventListener("click", closeSettings);
+    });
     box.querySelectorAll("[data-tab]").forEach((b) => {
       b.addEventListener("click", () => {
         tab = b.dataset.tab;
@@ -1593,6 +1768,7 @@
       resetPresets();
       app().recompile();
       renderBox();
+      app().refreshCount();
       toast("预设已恢复");
     });
     box.querySelectorAll(".ldf-rule-row").forEach((row) => {
@@ -1636,14 +1812,28 @@
   }
   function bindEditor() {
     const box = modal;
+    const syncMinShield = () => {
+      const mode = box.querySelector('input[name="ldf-e-mode"]:checked')?.value || "filter";
+      const hard = box.querySelector("#ldf-e-hard")?.checked === true;
+      const enabled = mode === "highlight" || hard;
+      const input = box.querySelector("#ldf-e-minshield");
+      if (input) {
+        input.disabled = !enabled;
+        input.title = enabled ? "" : "软过滤会跳过命中保护词的帖子，此条件不会生效";
+      }
+      const hint = box.querySelector("#ldf-e-minshield-hint");
+      if (hint) hint.style.display = enabled ? "none" : "block";
+    };
     box.querySelectorAll('input[name="ldf-e-mode"]').forEach((radio) => {
       radio.addEventListener("change", () => {
         const wrap = box.querySelector("#ldf-e-color-wrap");
         if (wrap) wrap.style.display = radio.value === "highlight" && radio.checked ? "inline-flex" : "none";
         const hard = box.querySelector("#ldf-e-hard-wrap");
         if (hard) hard.style.display = radio.value === "filter" && radio.checked ? "inline-flex" : "none";
+        syncMinShield();
       });
     });
+    box.querySelector("#ldf-e-hard")?.addEventListener("change", syncMinShield);
     box.querySelectorAll('input[name="ldf-e-scope"]').forEach((radio) => {
       radio.addEventListener("change", () => {
         const isCat = (box.querySelector('input[name="ldf-e-scope"]:checked')?.value || "") === "category";
@@ -1667,6 +1857,7 @@
       editing = null;
       refreshAll();
     });
+    syncMinShield();
   }
   function saveEditor() {
     const box = modal;
@@ -1695,8 +1886,11 @@
     if (minAsk != null) when.minAsk = minAsk;
     const minBuzz = num("#ldf-e-minbuzz");
     if (minBuzz != null) when.minBuzz = minBuzz;
-    const minShield = num("#ldf-e-minshield");
-    if (minShield != null) when.minShield = minShield;
+    const hard = box.querySelector("#ldf-e-hard")?.checked === true;
+    if (mode !== "filter" || hard) {
+      const minShield = num("#ldf-e-minshield");
+      if (minShield != null) when.minShield = minShield;
+    }
     const minLen = num("#ldf-e-minlen");
     if (minLen != null) when.titleMinLen = minLen;
     const maxLen = num("#ldf-e-maxlen");
@@ -1713,8 +1907,7 @@
       }
       when.titleRegexAny = regexLines;
     }
-    const hasCondition = when.categoryNames && when.categoryNames.length > 0 || when.tagsAny && when.tagsAny.length > 0 || when.tagsNone && when.tagsNone.length > 0 || when.minAsk != null || when.minBuzz != null || when.minShield != null || when.titleMaxLen != null || when.titleMinLen != null || when.titleRegexAny && when.titleRegexAny.length > 0;
-    if (!hasCondition) {
+    if (!hasAnyCondition(when)) {
       toast("请至少设置一个匹配条件");
       return;
     }
@@ -1723,7 +1916,6 @@
       return;
     }
     const rule = { ...editing, name, mode, color, when };
-    const hard = box.querySelector("#ldf-e-hard")?.checked === true;
     if (mode === "filter" && hard) rule.shieldable = false;
     else delete rule.shieldable;
     if (scopeType === "global") rule.scope = { type: "global" };
@@ -1769,19 +1961,14 @@
       if (!ta) return;
       ta.select();
       try {
-        const ok = document.execCommand("copy");
-        if (ok) {
+        if (document.execCommand("copy")) {
           toast("已复制到剪贴板");
           return;
         }
       } catch {
       }
-      try {
-        await navigator.clipboard.writeText(ta.value);
-        toast("已复制到剪贴板");
-      } catch {
-        toast("复制失败，请手动全选复制");
-      }
+      if (await copyText(ta.value)) toast("已复制到剪贴板");
+      else toast("复制失败，请手动全选复制");
     });
     box.querySelector('[data-act="import"]')?.addEventListener("click", () => {
       const text = box.querySelector("#ldf-import")?.value || "";
@@ -1795,7 +1982,7 @@
         return;
       }
       app().recompile();
-      renderBox();
+      refreshAll();
       toast("配置已导入，刷新页面后生效");
     });
     box.querySelector('[data-act="save-ex"]')?.addEventListener("click", () => {
@@ -1985,6 +2172,7 @@ tr.ldf-highlight .title { color: inherit; }
     countBtn = document.createElement("button");
     countBtn.type = "button";
     countBtn.className = "ldf-count-btn";
+    countBtn.setAttribute("aria-live", "polite");
     countBtn.addEventListener("click", () => {
       const page = getCurrentPage();
       if (isFilterablePage(page)) app().openDrawer();
@@ -2021,6 +2209,7 @@ tr.ldf-highlight .title { color: inherit; }
       (document.body || document.documentElement).appendChild(mountEl);
       debugLog("未找到可见的站点导航栏，顶栏按钮使用浮动模式");
     }
+    observeContainer(container ?? findHeaderContainer());
     updateCount();
     requestAnimationFrame(() => {
       if (!mountEl || floating) return;
@@ -2079,9 +2268,30 @@ tr.ldf-highlight .title { color: inherit; }
     };
     tryInsert();
   }
+  var ensureRaf = 0;
+  function scheduleEnsure() {
+    if (ensureRaf) return;
+    ensureRaf = requestAnimationFrame(() => {
+      ensureRaf = 0;
+      ensureTopbar();
+    });
+  }
+  var resizeObserver = null;
+  function observeContainer(container) {
+    if (typeof ResizeObserver === "undefined") return;
+    resizeObserver?.disconnect();
+    resizeObserver = null;
+    if (!container) return;
+    resizeObserver = new ResizeObserver(() => scheduleEnsure());
+    resizeObserver.observe(container);
+  }
   function installTopbarListeners() {
     window.addEventListener("ldf:self-empty", onSelfEmpty);
     window.addEventListener("ldf:refresh", updateCount);
+    window.addEventListener("ldf:page", () => {
+      updateCount();
+      scheduleEnsure();
+    });
     const remountIfLost = () => {
       if (!mountEl || !document.contains(mountEl)) ensureTopbar();
     };
@@ -2098,9 +2308,8 @@ tr.ldf-highlight .title { color: inherit; }
     };
     if (document.body) startObserving();
     else document.addEventListener("DOMContentLoaded", startObserving, { once: true });
-    setInterval(ensureTopbar, 15e3);
     document.addEventListener("visibilitychange", () => {
-      if (!document.hidden) ensureTopbar();
+      if (!document.hidden) scheduleEnsure();
     });
   }
 
@@ -2151,6 +2360,10 @@ tr.ldf-highlight .title { color: inherit; }
       onBucketChange() {
         updateCount();
         window.dispatchEvent(new Event("ldf:bucket"));
+      },
+      onPageChange() {
+        updateCount();
+        window.dispatchEvent(new Event("ldf:page"));
       },
       log: (...args) => {
         if (getConfig().debug) console.log("%c[LD-SF]", "color:#3aa", ...args);
