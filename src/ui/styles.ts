@@ -20,9 +20,9 @@ export const CSS = `
   --ldf-header-fg: var(--header_primary, #333333);
   --ldf-header-muted: var(--header_primary-low-mid, #d0d0d0);
 }
-.ldf-topbar-mount { display: inline-flex; align-items: center; list-style: none; accent-color: var(--ldf-accent); }
+.ldf-topbar-mount { display: inline-flex; align-items: center; list-style: none; accent-color: var(--ldf-accent); min-width: 0; }
 .ldf-topbar-mount.ldf-floating { position: fixed; right: 14px; bottom: 14px; z-index: 99990; background: var(--ldf-bg); border: 1px solid var(--ldf-border-strong); border-radius: var(--ldf-radius-large); padding: 5px 7px; box-shadow: var(--ldf-shadow); }
-.ldf-topbar-group { display: inline-flex; align-items: center; gap: 4px; }
+.ldf-topbar-group { display: inline-flex; align-items: center; gap: 2px; flex: 0 0 auto; }
 .ldf-btn { font: inherit; font-size: 13px; color: var(--ldf-fg); background: var(--ldf-bg); border: 1px solid var(--ldf-border-strong); border-radius: var(--ldf-radius); padding: 5px 10px; cursor: pointer; transition: background-color .12s, border-color .12s, color .12s; }
 .ldf-btn:hover { background: var(--ldf-hover); }
 .ldf-btn:disabled { opacity: .5; cursor: default; }
@@ -30,12 +30,13 @@ export const CSS = `
 .ldf-btn.ldf-primary:hover { background: var(--ldf-accent-hover); border-color: var(--ldf-accent-hover); }
 .ldf-btn.ldf-danger { color: var(--ldf-danger); border-color: color-mix(in srgb, var(--ldf-danger) 40%, var(--ldf-border-strong)); }
 .ldf-btn.ldf-danger:hover { background: color-mix(in srgb, var(--ldf-danger) 8%, transparent); }
-.ldf-icon-btn { width: 34px; height: 34px; display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: var(--ldf-radius); background: transparent; color: var(--ldf-header-muted); cursor: pointer; transition: background-color .12s, color .12s; }
-.ldf-icon-btn:hover { background: var(--ldf-hover); color: var(--ldf-header-fg); }
-.ldf-floating .ldf-icon-btn { color: var(--ldf-muted); }
-.ldf-floating .ldf-icon-btn:hover { color: var(--ldf-fg); }
-.ldf-count-btn { font: inherit; font-size: 13px; color: var(--ldf-accent); background: var(--ldf-selected); border: 1px solid transparent; border-radius: var(--ldf-radius); padding: 5px 10px; cursor: pointer; white-space: nowrap; transition: border-color .12s; }
-.ldf-count-btn:hover { border-color: var(--ldf-accent); }
+.ldf-icon-btn, .ldf-count-btn { position: relative; width: 34px; height: 34px; display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; border: 0; border-radius: var(--ldf-radius); background: transparent; color: var(--ldf-header-muted); cursor: pointer; transition: background-color .12s, color .12s; }
+.ldf-icon-btn:hover, .ldf-count-btn:hover { background: var(--ldf-hover); color: var(--ldf-header-fg); }
+.ldf-count-btn[hidden] { display: none; }
+.ldf-count-badge { position: absolute; top: 1px; right: 0; min-width: 15px; height: 15px; padding: 0 3px; box-sizing: border-box; border-radius: 999px; background: var(--ldf-accent); color: #fff; font-size: 10px; font-weight: 700; line-height: 15px; text-align: center; pointer-events: none; }
+.ldf-count-empty .ldf-count-badge { display: none; }
+.ldf-floating .ldf-icon-btn, .ldf-floating .ldf-count-btn { color: var(--ldf-muted); }
+.ldf-floating .ldf-icon-btn:hover, .ldf-floating .ldf-count-btn:hover { color: var(--ldf-fg); }
 #ldf-drawer { position: fixed; inset: 0; z-index: 99995; display: none; accent-color: var(--ldf-accent); }
 #ldf-drawer.ldf-open { display: block; }
 .ldf-drawer-overlay { position: absolute; inset: 0; background: rgba(0, 0, 0, .5); opacity: 0; transition: opacity .18s; }

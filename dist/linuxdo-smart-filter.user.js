@@ -2024,9 +2024,9 @@
   --ldf-header-fg: var(--header_primary, #333333);
   --ldf-header-muted: var(--header_primary-low-mid, #d0d0d0);
 }
-.ldf-topbar-mount { display: inline-flex; align-items: center; list-style: none; accent-color: var(--ldf-accent); }
+.ldf-topbar-mount { display: inline-flex; align-items: center; list-style: none; accent-color: var(--ldf-accent); min-width: 0; }
 .ldf-topbar-mount.ldf-floating { position: fixed; right: 14px; bottom: 14px; z-index: 99990; background: var(--ldf-bg); border: 1px solid var(--ldf-border-strong); border-radius: var(--ldf-radius-large); padding: 5px 7px; box-shadow: var(--ldf-shadow); }
-.ldf-topbar-group { display: inline-flex; align-items: center; gap: 4px; }
+.ldf-topbar-group { display: inline-flex; align-items: center; gap: 2px; flex: 0 0 auto; }
 .ldf-btn { font: inherit; font-size: 13px; color: var(--ldf-fg); background: var(--ldf-bg); border: 1px solid var(--ldf-border-strong); border-radius: var(--ldf-radius); padding: 5px 10px; cursor: pointer; transition: background-color .12s, border-color .12s, color .12s; }
 .ldf-btn:hover { background: var(--ldf-hover); }
 .ldf-btn:disabled { opacity: .5; cursor: default; }
@@ -2034,12 +2034,13 @@
 .ldf-btn.ldf-primary:hover { background: var(--ldf-accent-hover); border-color: var(--ldf-accent-hover); }
 .ldf-btn.ldf-danger { color: var(--ldf-danger); border-color: color-mix(in srgb, var(--ldf-danger) 40%, var(--ldf-border-strong)); }
 .ldf-btn.ldf-danger:hover { background: color-mix(in srgb, var(--ldf-danger) 8%, transparent); }
-.ldf-icon-btn { width: 34px; height: 34px; display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: var(--ldf-radius); background: transparent; color: var(--ldf-header-muted); cursor: pointer; transition: background-color .12s, color .12s; }
-.ldf-icon-btn:hover { background: var(--ldf-hover); color: var(--ldf-header-fg); }
-.ldf-floating .ldf-icon-btn { color: var(--ldf-muted); }
-.ldf-floating .ldf-icon-btn:hover { color: var(--ldf-fg); }
-.ldf-count-btn { font: inherit; font-size: 13px; color: var(--ldf-accent); background: var(--ldf-selected); border: 1px solid transparent; border-radius: var(--ldf-radius); padding: 5px 10px; cursor: pointer; white-space: nowrap; transition: border-color .12s; }
-.ldf-count-btn:hover { border-color: var(--ldf-accent); }
+.ldf-icon-btn, .ldf-count-btn { position: relative; width: 34px; height: 34px; display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; border: 0; border-radius: var(--ldf-radius); background: transparent; color: var(--ldf-header-muted); cursor: pointer; transition: background-color .12s, color .12s; }
+.ldf-icon-btn:hover, .ldf-count-btn:hover { background: var(--ldf-hover); color: var(--ldf-header-fg); }
+.ldf-count-btn[hidden] { display: none; }
+.ldf-count-badge { position: absolute; top: 1px; right: 0; min-width: 15px; height: 15px; padding: 0 3px; box-sizing: border-box; border-radius: 999px; background: var(--ldf-accent); color: #fff; font-size: 10px; font-weight: 700; line-height: 15px; text-align: center; pointer-events: none; }
+.ldf-count-empty .ldf-count-badge { display: none; }
+.ldf-floating .ldf-icon-btn, .ldf-floating .ldf-count-btn { color: var(--ldf-muted); }
+.ldf-floating .ldf-icon-btn:hover, .ldf-floating .ldf-count-btn:hover { color: var(--ldf-fg); }
 #ldf-drawer { position: fixed; inset: 0; z-index: 99995; display: none; accent-color: var(--ldf-accent); }
 #ldf-drawer.ldf-open { display: block; }
 .ldf-drawer-overlay { position: absolute; inset: 0; background: rgba(0, 0, 0, .5); opacity: 0; transition: opacity .18s; }
@@ -2151,10 +2152,14 @@ tr.ldf-highlight .title { color: inherit; }
 
   // src/ui/topbar.ts
   var GEAR_SVG = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>';
+  var FILTER_SVG = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 3H2l8 9.46V19l4 2v-8.54L22 3z"/></svg>';
   var group = null;
   var mountEl = null;
   var countBtn = null;
+  var countBadge = null;
   var floating = false;
+  var overflowFloating = false;
+  var overflowViewportWidth = 0;
   function findHeaderContainer() {
     const candidates = [
       "ul.d-header-icons",
@@ -2188,6 +2193,8 @@ tr.ldf-highlight .title { color: inherit; }
     countBtn.type = "button";
     countBtn.className = "ldf-count-btn";
     countBtn.setAttribute("aria-live", "polite");
+    countBtn.innerHTML = `${FILTER_SVG}<span class="ldf-count-badge" aria-hidden="true"></span>`;
+    countBadge = countBtn.querySelector(".ldf-count-badge");
     countBtn.addEventListener("click", () => {
       const page = getCurrentPage();
       if (isFilterablePage(page)) app().openDrawer();
@@ -2208,44 +2215,80 @@ tr.ldf-highlight .title { color: inherit; }
     if (group) el.appendChild(group);
     return el;
   }
+  function floatMount(reason) {
+    if (!mountEl) return;
+    floating = true;
+    overflowFloating = reason === "overflow";
+    mountEl.classList.add("ldf-floating");
+    (document.body || document.documentElement).appendChild(mountEl);
+    debugLog(
+      reason === "overflow" ? "顶栏按钮超出视口，已切换为浮动模式以免页面横向错位" : "导航栏容器不可见，顶栏按钮切换为浮动模式"
+    );
+  }
+  var overflowRaf = 0;
+  function scheduleOverflowCheck() {
+    if (overflowRaf) return;
+    overflowRaf = requestAnimationFrame(() => {
+      overflowRaf = 0;
+      if (!mountEl || floating || !document.contains(mountEl)) return;
+      const rect = mountEl.getBoundingClientRect();
+      const viewportWidth = document.documentElement.clientWidth || window.innerWidth;
+      if (rect.width < 2 || rect.height < 2) {
+        floatMount("hidden");
+        return;
+      }
+      if (rect.left < -0.5 || rect.right > viewportWidth + 0.5) {
+        overflowViewportWidth = viewportWidth;
+        floatMount("overflow");
+      }
+    });
+  }
   function mountTo(container) {
     if (container) {
       mountEl = makeMount(container instanceof HTMLUListElement);
       container.appendChild(mountEl);
-      if (floating) {
-        floating = false;
-        mountEl.classList.remove("ldf-floating");
-      }
+      floating = false;
+      overflowFloating = false;
+      mountEl.classList.remove("ldf-floating");
       debugLog("顶栏按钮已挂载到站点导航栏");
     } else {
       if (!mountEl) mountEl = makeMount(false);
-      floating = true;
-      mountEl.classList.add("ldf-floating");
-      (document.body || document.documentElement).appendChild(mountEl);
-      debugLog("未找到可见的站点导航栏，顶栏按钮使用浮动模式");
+      floatMount("hidden");
     }
     observeContainer(container ?? findHeaderContainer());
     updateCount();
-    requestAnimationFrame(() => {
-      if (!mountEl || floating) return;
-      const rect = mountEl.getBoundingClientRect();
-      if (rect.width < 2 || rect.height < 2) {
-        floating = true;
-        mountEl.classList.add("ldf-floating");
-        (document.body || document.documentElement).appendChild(mountEl);
-        debugLog("导航栏容器不可见，顶栏按钮切换为浮动模式");
-      }
-    });
+  }
+  function canRetryHeader() {
+    if (!overflowFloating) return true;
+    const viewportWidth = document.documentElement.clientWidth || window.innerWidth;
+    return viewportWidth > overflowViewportWidth + 16;
   }
   function ensureTopbar() {
     try {
       buildGroup();
       const container = findHeaderContainer();
       const targetContainer = container && container.getBoundingClientRect().width > 0 ? container : null;
-      const alreadyMounted = mountEl !== null && document.contains(mountEl) && (targetContainer ? mountEl.parentElement === targetContainer : mountEl.parentElement === document.body && floating);
-      if (alreadyMounted) {
-        updateCount();
-        return;
+      const attached = mountEl !== null && document.contains(mountEl);
+      if (attached && floating) {
+        if (!overflowFloating) {
+          if (!targetContainer) {
+            updateCount();
+            return;
+          }
+        } else if (!targetContainer || !canRetryHeader()) {
+          updateCount();
+          return;
+        }
+        overflowFloating = false;
+      } else if (mountEl && document.contains(mountEl)) {
+        if (targetContainer && mountEl.parentElement === targetContainer) {
+          updateCount();
+          return;
+        }
+        if (!targetContainer && mountEl.parentElement === document.body) {
+          updateCount();
+          return;
+        }
       }
       mountEl?.remove();
       mountTo(targetContainer);
@@ -2257,9 +2300,14 @@ tr.ldf-highlight .title { color: inherit; }
     if (!countBtn) return;
     syncCurrentPage();
     const page = getCurrentPage();
+    const filterable = isFilterablePage(page);
     const n = filteredCount();
-    countBtn.textContent = isFilterablePage(page) ? `已过滤 (${n})` : "LinuxDo 降噪";
-    countBtn.title = isFilterablePage(page) ? "查看本页被过滤的主题" : "打开降噪设置";
+    countBtn.hidden = !filterable;
+    if (countBadge) countBadge.textContent = n > 99 ? "99+" : String(n);
+    countBtn.classList.toggle("ldf-count-empty", n === 0);
+    countBtn.title = filterable ? `查看本页被过滤的 ${n} 个主题` : "打开降噪设置";
+    countBtn.setAttribute("aria-label", filterable ? `查看本页被过滤的 ${n} 个主题` : "打开降噪设置");
+    scheduleOverflowCheck();
   }
   function onSelfEmpty(e) {
     const detail = e.detail;
@@ -2326,6 +2374,7 @@ tr.ldf-highlight .title { color: inherit; }
     document.addEventListener("visibilitychange", () => {
       if (!document.hidden) scheduleEnsure();
     });
+    window.addEventListener("resize", scheduleEnsure);
   }
 
   // src/main.ts

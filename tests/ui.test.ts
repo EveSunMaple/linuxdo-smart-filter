@@ -6,11 +6,12 @@ const OPEN_DRAWER = '查看已过滤列表';
 
 let removeBootListeners: (() => void) | null = null;
 
-async function boot(path: string): Promise<Record<string, () => void>> {
+async function boot(path: string, setup?: () => void): Promise<Record<string, () => void>> {
   window.history.replaceState({}, '', path);
   const { commands } = installGmStubs({ captureCommands: true });
   (globalThis as Record<string, unknown>).fetch = () => Promise.reject(new Error('offline'));
   document.documentElement.innerHTML = '<head></head><body></body>';
+  setup?.();
   vi.resetModules();
   // 每个测试都会重新 import 模块，旧模块挂在 window 上的监听器和 MutationObserver
   // 不会随 resetModules 消失。记录本次 boot 注册的副作用，下个测试开始前清掉，
@@ -61,6 +62,28 @@ function appendWaterRow(): void {
     '<span class="discourse-tags"><a class="discourse-tag" data-tag-name="纯水">纯水</a></span></td></tr>';
   table.appendChild(tbody);
   document.body.appendChild(table);
+}
+
+function rect(left: number, width: number, height = 34): DOMRect {
+  return {
+    x: left,
+    y: 0,
+    width,
+    height,
+    top: 0,
+    right: left + width,
+    bottom: height,
+    left,
+    toJSON: () => ({}),
+  } as DOMRect;
+}
+
+function setClientWidth(get: () => number): void {
+  Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, get });
+}
+
+function clearClientWidth(): void {
+  delete (document.documentElement as unknown as { clientWidth?: number }).clientWidth;
 }
 
 describe('弹层交互', () => {
@@ -185,11 +208,56 @@ describe('弹层交互', () => {
   it('SPA 导航后顶栏计数立即切换到新页面', async () => {
     const commands = await boot('/latest');
     appendWaterRow();
-    await waitFor(() => expect(document.querySelector('.ldf-count-btn')?.textContent).toBe('已过滤 (1)'));
+    await waitFor(() => expect(document.querySelector('.ldf-count-badge')?.textContent).toBe('1'));
     expect(document.querySelectorAll('.ldf-count-btn')).toHaveLength(1);
 
     window.history.pushState({}, '', '/t/topic/12345');
-    await waitFor(() => expect(document.querySelector('.ldf-count-btn')?.textContent).toBe('LinuxDo 降噪'));
+    await waitFor(() => expect(document.querySelector<HTMLButtonElement>('.ldf-count-btn')?.hidden).toBe(true));
     expect(commands).toBeTruthy();
+  });
+
+  it('顶栏过滤数用图标角标展示，不再显示宽文字按钮', async () => {
+    const commands = await boot('/latest');
+    appendWaterRow();
+    const count = document.querySelector<HTMLButtonElement>('.ldf-count-btn');
+    await waitFor(() => expect(document.querySelector('.ldf-count-badge')?.textContent).toBe('1'));
+    expect(count?.hidden).toBe(false);
+    expect(count?.textContent?.trim()).toBe('1');
+    expect(count?.getAttribute('aria-label')).toContain('1');
+    expect(document.querySelector('.ldf-icon-btn')).toBeTruthy();
+    expect(commands).toBeTruthy();
+  });
+
+  it('顶栏按钮挂载后超出视口时切换为浮动模式，视口变宽后挂回', async () => {
+    const header = document.createElement('ul');
+    header.className = 'd-header-icons';
+    let viewportWidth = 120;
+    setClientWidth(() => viewportWidth);
+    const spy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this === header) return rect(0, 100);
+      if (this.classList.contains('ldf-topbar-mount')) {
+        return this.classList.contains('ldf-floating') ? rect(0, 72) : rect(80, 72);
+      }
+      return rect(0, 0);
+    });
+    try {
+      await boot('/latest', () => document.body.appendChild(header));
+      const mount = document.querySelector<HTMLElement>('.ldf-topbar-mount');
+      expect(mount?.classList.contains('ldf-floating')).toBe(true);
+      expect(mount?.parentElement).toBe(document.body);
+
+      viewportWidth = 300;
+      window.dispatchEvent(new Event('resize'));
+      await waitFor(() => {
+        const current = document.querySelector<HTMLElement>('.ldf-topbar-mount');
+        expect(current?.parentElement).toBe(header);
+        expect(current?.classList.contains('ldf-floating')).toBe(false);
+      });
+    } finally {
+      spy.mockRestore();
+      clearClientWidth();
+    }
   });
 });
