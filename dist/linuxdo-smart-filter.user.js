@@ -2119,6 +2119,21 @@
 #ldf-toast-host { position: fixed; left: 50%; bottom: 40px; transform: translateX(-50%); z-index: 100000; display: flex; flex-direction: column; gap: 8px; align-items: center; pointer-events: none; }
 .ldf-toast { background: var(--ldf-bg); color: var(--ldf-fg); border: 1px solid var(--ldf-border-strong); font-size: 13px; border-radius: var(--ldf-radius); padding: 9px 14px; opacity: 0; transform: translateY(8px); transition: opacity .2s, transform .2s; max-width: min(560px, 90vw); box-shadow: 0 4px 24px rgba(0, 0, 0, .18); }
 .ldf-toast.ldf-toast-in { opacity: 1; transform: none; }
+/* 行高亮：普通表格主题用首列内阴影；Horizon 等卡片主题把 tr 设成 grid、单元格 display:contents，
+   首列内阴影不会渲染，需要给整行铺一层底色并描边。 */
+tr.ldf-highlight {
+  --ldf-hl-soft: color-mix(in srgb, var(--ldf-hl, var(--success, #009900)) 16%, transparent);
+  background-image: linear-gradient(var(--ldf-hl-soft), var(--ldf-hl-soft)) !important;
+  box-shadow: inset 3px 0 0 var(--ldf-hl, var(--success, #009900));
+}
+tr.ldf-highlight:hover {
+  --ldf-hl-soft: color-mix(in srgb, var(--ldf-hl, var(--success, #009900)) 24%, transparent);
+}
+.topic-list.--d-topic-cards tr.ldf-highlight {
+  box-shadow:
+    inset 3px 0 0 var(--ldf-hl, var(--success, #009900)),
+    inset 0 0 0 1px color-mix(in srgb, var(--ldf-hl, var(--success, #009900)) 40%, transparent) !important;
+}
 tr.ldf-highlight > td:first-child { box-shadow: inset 3px 0 0 var(--ldf-hl, var(--success, #009900)); }
 tr.ldf-highlight .title { color: inherit; }
 .ldf-selfempty td { padding: 26px 12px !important; text-align: center; color: var(--ldf-muted); font-size: 13.5px; }
