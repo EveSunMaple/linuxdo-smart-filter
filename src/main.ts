@@ -4,8 +4,10 @@ import type { Host } from './intercept';
 import { currentFilteredEntries, installInterceptors, syncCurrentPage } from './intercept';
 import type { CategoryMap } from './page';
 import { getConfig, loadConfig, saveConfig } from './store';
+import { installBucketBar } from './ui/bucket-bar';
 import { injectStyles, toast } from './ui/common';
 import { openDrawer } from './ui/drawer';
+import { installOnboarding } from './ui/onboarding';
 import { openSettings } from './ui/settings';
 import { CSS } from './ui/styles';
 import { ensureTopbar, installTopbarListeners, updateCount } from './ui/topbar';
@@ -71,6 +73,8 @@ function boot(): void {
   };
 
   installTopbarListeners();
+  installBucketBar();
+  installOnboarding();
   void installInterceptors(host);
 
   const onReady = (): void => {

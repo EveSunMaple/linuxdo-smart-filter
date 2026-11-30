@@ -1,7 +1,6 @@
 import { app } from '../context';
 import { filteredCount, getCurrentPage, syncCurrentPage } from '../intercept';
 import { isFilterablePage } from '../page';
-import { escHtml } from './common';
 
 const GEAR_SVG =
   '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>';
@@ -186,33 +185,6 @@ export function updateCount(): void {
   scheduleOverflowCheck();
 }
 
-function onSelfEmpty(e: Event): void {
-  const detail = (e as CustomEvent<{ count: number }>).detail;
-  const tryInsert = (): void => {
-    const body = document.querySelector('.topic-list-body');
-    if (!body || body.querySelector('.ldf-selfempty')) return;
-    const rows = body.querySelectorAll<HTMLElement>('tr[data-topic-id]');
-    const allHidden =
-      rows.length > 0 && Array.from(rows).every((r) => r.style.display === 'none' || r.dataset.ldfHidden === '1');
-    if (!allHidden && body.children.length > 0) {
-      setTimeout(tryInsert, 300);
-      return;
-    }
-    const tr = document.createElement('tr');
-    tr.className = 'ldf-selfempty';
-    tr.innerHTML =
-      '<td colspan="5">本页 ' +
-      escHtml(detail.count) +
-      ' 条主题全部被过滤。<a href="#" class="ldf-open-drawer">查看已过滤</a></td>';
-    body.appendChild(tr);
-    tr.querySelector('.ldf-open-drawer')?.addEventListener('click', (ev) => {
-      ev.preventDefault();
-      app().openDrawer();
-    });
-  };
-  tryInsert();
-}
-
 let ensureRaf = 0;
 function scheduleEnsure(): void {
   if (ensureRaf) return;
@@ -233,7 +205,6 @@ function observeContainer(container: HTMLElement | null): void {
 }
 
 export function installTopbarListeners(): void {
-  window.addEventListener('ldf:self-empty', onSelfEmpty);
   window.addEventListener('ldf:refresh', updateCount);
   window.addEventListener('ldf:page', () => {
     updateCount();

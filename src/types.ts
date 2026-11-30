@@ -16,6 +16,9 @@ export interface Topic {
 
 export type RuleMode = 'filter' | 'highlight';
 
+/** active 会从列表移除；preview 保留主题但淡化标记，便于首次使用和误杀恢复。 */
+export type FilterMode = 'active' | 'preview';
+
 export interface RuleScope {
   type: 'global' | 'home' | 'category';
   categoryIds?: number[];
@@ -61,6 +64,10 @@ export interface Config {
   version: number;
   masterEnabled: boolean;
   debug: boolean;
+  /** 新安装默认 preview，老配置迁移为 active。 */
+  filterMode: FilterMode;
+  /** 是否已完成首次引导；老配置迁移为 true。 */
+  onboardingDone: boolean;
   rules: Rule[];
   lexicons: Lexicons;
   exemptions: Exemptions;

@@ -1,11 +1,32 @@
 import { app } from '../context';
 import { type CategoryRecord, categoryNameOf } from '../page';
 import { RULE_COLORS } from '../presets';
+import { PROFILES } from '../profiles';
 import { exportJSON, getConfig } from '../store';
 import type { Rule, RuleWhen } from '../types';
 import { escAttr, escHtml } from './common';
 
 export type Tab = 'rules' | 'lexicons' | 'data';
+
+function renderProfiles(): string {
+  return (
+    '<div class="ldf-profiles"><div class="ldf-profiles-head"><b>一键方案</b><span class="ldf-hint">覆盖预设规则，自定义规则保留；刷新页面后生效</span></div>' +
+    '<div class="ldf-profile-grid">' +
+    PROFILES.map(
+      (p) =>
+        '<button type="button" class="ldf-profile" data-act="profile" data-profile="' +
+        escAttr(p.id) +
+        '"><b>' +
+        escHtml(p.name) +
+        '</b><span>' +
+        escHtml(p.tagline) +
+        '</span><em>' +
+        escHtml(p.description) +
+        '</em></button>',
+    ).join('') +
+    '</div></div>'
+  );
+}
 
 function parents(): CategoryRecord[] {
   const map = app().getCatMap();
@@ -118,6 +139,7 @@ export function renderRulesTab(): string {
     })
     .join('');
   return (
+    renderProfiles() +
     '<div class="ldf-toolbar"><button type="button" class="ldf-btn ldf-primary" data-act="add">+ 新建规则</button><span class="ldf-spacer"></span><button type="button" class="ldf-btn" data-act="reset-presets">恢复默认预设</button></div>' +
     (rows || '<div class="ldf-drawer-empty">暂无规则</div>') +
     '<div class="ldf-hint">规则按顺序判定：保护（高亮）规则优先于过滤规则；顺序影响保护色的优先级。修改后点击右下角「刷新页面」完全生效。</div>'
@@ -282,6 +304,9 @@ export function renderFooter(inEditor: boolean): string {
     '<label class="ldf-cat-item"><input type="checkbox" id="ldf-f-master"' +
     (cfg.masterEnabled ? ' checked' : '') +
     '> 启用降噪</label>' +
+    '<label class="ldf-cat-item" title="预览模式只淡化标记，不隐藏主题"><input type="checkbox" id="ldf-f-preview"' +
+    (cfg.filterMode === 'preview' ? ' checked' : '') +
+    '> 仅预览</label>' +
     '<label class="ldf-cat-item"><input type="checkbox" id="ldf-f-debug"' +
     (cfg.debug ? ' checked' : '') +
     '> 调试日志</label>' +

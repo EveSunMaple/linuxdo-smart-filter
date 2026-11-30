@@ -156,6 +156,9 @@ export function createDefaultConfig(): Config {
     version: CONFIG_VERSION,
     masterEnabled: true,
     debug: false,
+    // 新用户先进入预览：不直接隐藏帖子，看清楚判定再开启。
+    filterMode: 'preview',
+    onboardingDone: false,
     rules: defaultPresets(),
     lexicons: defaultLexicons(),
     exemptions: { topicIds: [], titleKeywords: [] },
@@ -174,6 +177,9 @@ export function loadConfig(): Config {
     version: CONFIG_VERSION,
     masterEnabled: r.masterEnabled !== false,
     debug: r.debug === true,
+    // 老版本配置没有这两个字段：保持原有“直接过滤”的行为，不打断老用户。
+    filterMode: r.filterMode === 'preview' ? 'preview' : 'active',
+    onboardingDone: typeof r.onboardingDone === 'boolean' ? r.onboardingDone : true,
     rules: normalizeRules(r.rules),
     lexicons: normalizeLexicons(r.lexicons),
     exemptions: normalizeExemptions(r.exemptions),
@@ -223,6 +229,8 @@ export function importJSON(text: string): { ok: true } | { ok: false; error: str
   if (r.exemptions) cfg.exemptions = normalizeExemptions(r.exemptions);
   if (typeof r.masterEnabled === 'boolean') cfg.masterEnabled = r.masterEnabled;
   if (typeof r.debug === 'boolean') cfg.debug = r.debug;
+  if (r.filterMode === 'active' || r.filterMode === 'preview') cfg.filterMode = r.filterMode;
+  if (typeof r.onboardingDone === 'boolean') cfg.onboardingDone = r.onboardingDone;
   saveConfig();
   return { ok: true };
 }

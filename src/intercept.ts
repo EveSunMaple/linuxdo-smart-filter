@@ -84,28 +84,31 @@ export function processTopicList(
   if (!tl || !Array.isArray(tl.topics)) return null;
   const state = host.getState();
   const cfg = host.getConfig();
+  const preview = cfg.filterMode === 'preview';
   const ctx = createDecideCtx(cfg.lexicons, cfg.exemptions);
 
   const highlights: Array<{ topic: Topic; color: string; rank: number }> = [];
-  const kept: Topic[] = [];
+  const body: Topic[] = [];
   let filtered = 0;
 
   for (const raw of tl.topics) {
     const topic = raw as Topic;
     if (!topic || typeof topic.id !== 'number') {
-      kept.push(topic);
+      body.push(topic);
       continue;
     }
     const d = decide(topic, state, pg, ctx);
     if (d.kind === 'filter') {
       addToBucket(pg.key, { topic, ruleName: d.rule.name, reason: d.reason });
       filtered++;
+      // 预览模式保留主题，交由 DOM 层淡化标记；开启降噪后才真正移除。
+      if (preview) body.push(topic);
       if (cfg.debug) host.log('过滤', topic.title, '=>', d.rule.name, d.reason);
     } else if (d.kind === 'highlight') {
       highlights.push({ topic, color: d.color, rank: d.ruleIndex });
       if (cfg.debug) host.log('高亮', topic.title, '=>', d.rule.name, d.reason);
     } else {
-      kept.push(topic);
+      body.push(topic);
     }
   }
 
@@ -120,13 +123,13 @@ export function processTopicList(
   }
 
   // 产品决定：保护高亮帖置顶展示，避免优质内容被噪声淹没（见 tests/samples.ts 断言）。
-  tl.topics = [...highlights.map((h) => h.topic), ...kept];
+  tl.topics = [...highlights.map((h) => h.topic), ...body];
 
   if (filtered > 0) {
     host.onBucketChange();
     if (pg.key === currentPage.key) scheduleDomPass();
   }
-  return { kept: kept.length, filtered, highlights: highlights.length };
+  return { kept: body.length - (preview ? filtered : 0), filtered, highlights: highlights.length };
 }
 
 function looksLikeTopicList(text: string): boolean {
@@ -161,6 +164,13 @@ function hideRow(row: HTMLElement): void {
   if (row.dataset.ldfHidden) return;
   row.dataset.ldfHidden = '1';
   row.style.display = 'none';
+}
+
+function markPreviewRow(row: HTMLElement, reason: string): void {
+  if (row.classList.contains('ldf-would-filter')) return;
+  row.classList.add('ldf-would-filter');
+  row.dataset.ldfWouldFilter = '1';
+  row.title = reason ? `预览：开启降噪后将被过滤 · ${reason}` : '预览：开启降噪后将被过滤';
 }
 
 function paintRow(row: HTMLElement, color: string): void {
@@ -203,6 +213,7 @@ function domPass(): void {
   if (!host) return;
   const cfg = host.getConfig();
   if (!cfg.masterEnabled) return;
+  const preview = cfg.filterMode === 'preview';
   const state = host.getState();
   if (!pageHasActiveRule(state, currentPage)) return;
   if (!isFilterablePage(currentPage)) return;
@@ -216,7 +227,9 @@ function domPass(): void {
     const id = parseInt(row.getAttribute('data-topic-id') || '', 10);
     if (!Number.isFinite(id)) return;
     if (bucket?.map.has(id)) {
-      hideRow(row);
+      const entry = bucket.map.get(id)!;
+      if (preview) markPreviewRow(row, `${entry.ruleName}${entry.reason ? ` · ${entry.reason}` : ''}`);
+      else hideRow(row);
       return;
     }
     if (hlMap?.has(id)) {
@@ -225,8 +238,10 @@ function domPass(): void {
     }
     const known = decided.get(id);
     if (known) {
-      if (known.kind === 'filter') hideRow(row);
-      else if (known.kind === 'highlight') paintRow(row, known.color || '#1ca551');
+      if (known.kind === 'filter') {
+        if (preview) markPreviewRow(row, '');
+        else hideRow(row);
+      } else if (known.kind === 'highlight') paintRow(row, known.color || '#1ca551');
       return;
     }
     const topic = getDomTopic(row);
@@ -236,7 +251,8 @@ function domPass(): void {
       decided.set(id, { kind: 'filter' });
       addToBucket(currentPage.key, { topic, ruleName: d.rule.name, reason: d.reason });
       bucketChanged = true;
-      hideRow(row);
+      if (preview) markPreviewRow(row, `${d.rule.name}${d.reason ? ` · ${d.reason}` : ''}`);
+      else hideRow(row);
       if (cfg.debug) host?.log('DOM兜底过滤', topic.title, '=>', d.rule.name, d.reason);
     } else if (d.kind === 'highlight') {
       decided.set(id, { kind: 'highlight', color: d.color });
@@ -253,24 +269,6 @@ function domPass(): void {
   });
 
   if (bucketChanged) host.onBucketChange();
-
-  const liveBucket = buckets.get(currentPage.key);
-  if (liveBucket?.order.length) {
-    const body = document.querySelector('.topic-list-body');
-    if (body) {
-      const rows = body.querySelectorAll<HTMLElement>('tr[data-topic-id]');
-      const allHidden =
-        rows.length > 0 && Array.from(rows).every((r) => r.dataset.ldfHidden === '1' || r.style.display === 'none');
-      if (body.children.length === 0 || allHidden) showSelfEmptyNotice(currentPage.key, liveBucket.map.size);
-    }
-  }
-}
-
-const selfEmptyShown = new Set<string>();
-function showSelfEmptyNotice(key: string, count: number): void {
-  if (selfEmptyShown.has(key)) return;
-  selfEmptyShown.add(key);
-  window.dispatchEvent(new CustomEvent('ldf:self-empty', { detail: { count } }));
 }
 
 function applyCategoryMap(map: CategoryMap): void {

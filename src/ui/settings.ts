@@ -1,6 +1,7 @@
 import { app } from '../context';
 import { hasAnyCondition } from '../engine';
 import { newRuleId, RULE_COLORS } from '../presets';
+import { applyProfile, type ProfileId } from '../profiles';
 import { getConfig, importJSON, resetLexicons, resetPresets } from '../store';
 import type { Rule, RuleWhen } from '../types';
 import { copyText, splitList, toast, trapFocus } from './common';
@@ -95,6 +96,12 @@ function buildModal(): HTMLDivElement {
 
 export function openSettings(): void {
   buildModal();
+  const cfg = getConfig();
+  if (!cfg.onboardingDone) {
+    // 主动打开设置说明用户已经在自行配置，不再弹首次引导。
+    cfg.onboardingDone = true;
+    app().save();
+  }
   tab = 'rules';
   editing = null;
   renderBox();
@@ -175,6 +182,18 @@ function bindBox(inEditor: boolean): void {
     getConfig().debug = (e.target as HTMLInputElement).checked;
     app().save();
   });
+  box.querySelector('#ldf-f-preview')?.addEventListener('change', (e) => {
+    const cfg = getConfig();
+    cfg.filterMode = (e.target as HTMLInputElement).checked ? 'preview' : 'active';
+    cfg.onboardingDone = true;
+    app().save();
+    window.dispatchEvent(new Event('ldf:refresh'));
+    toast(
+      cfg.filterMode === 'preview'
+        ? '已切换为仅预览，刷新页面后不再隐藏主题'
+        : '已切换为直接过滤，刷新页面后移除命中主题',
+    );
+  });
   box.querySelector('[data-act="reload"]')?.addEventListener('click', () => location.reload());
   if (inEditor) {
     bindEditor();
@@ -187,6 +206,18 @@ function bindBox(inEditor: boolean): void {
 
 function bindRulesTab(): void {
   const box = modal!;
+  box.querySelectorAll<HTMLButtonElement>('[data-act="profile"]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.profile as ProfileId;
+      const name = btn.querySelector('b')?.textContent || '该';
+      if (!confirm(`应用「${name}」方案？会覆盖预设规则（自定义规则保留），刷新页面后生效。`)) return;
+      applyProfile(getConfig(), id);
+      app().save();
+      renderBox();
+      window.dispatchEvent(new Event('ldf:refresh'));
+      toast('方案已应用，点击「刷新页面」后完全生效');
+    });
+  });
   box.querySelector('[data-act="add"]')?.addEventListener('click', () => {
     const hlCount = getConfig().rules.filter((r) => r.mode === 'highlight').length;
     editing = {

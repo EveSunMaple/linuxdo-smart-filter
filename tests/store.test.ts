@@ -10,6 +10,29 @@ async function loadStore(raw: unknown): Promise<typeof import('../src/store')> {
 }
 
 describe('配置归一化 · 词库', () => {
+  it('全新安装默认进入预览并等待首启引导', async () => {
+    installGmStubs({ fresh: true });
+    vi.resetModules();
+    const store = await import('../src/store');
+    const cfg = store.loadConfig();
+    expect(cfg.filterMode).toBe('preview');
+    expect(cfg.onboardingDone).toBe(false);
+  });
+
+  it('老配置缺少新字段时保持直接过滤，不打断老用户', async () => {
+    const store = await loadStore({
+      version: 1,
+      masterEnabled: true,
+      debug: false,
+      rules: [],
+      lexicons: {},
+      exemptions: {},
+    });
+    const cfg = store.loadConfig();
+    expect(cfg.filterMode).toBe('active');
+    expect(cfg.onboardingDone).toBe(true);
+  });
+
   it('显式清空的词库在重新加载后保持为空', async () => {
     const store = await loadStore({
       version: 1,
