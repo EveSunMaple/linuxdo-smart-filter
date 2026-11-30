@@ -3,11 +3,12 @@ import { type Affinity, interestReady, loadInterestProfile, topAffinities } from
 import { type CategoryRecord, categoryNameOf } from '../page';
 import { RULE_COLORS } from '../presets';
 import { PROFILES } from '../profiles';
+import { loadSeenProfile, type SeenMode, seenStats } from '../seen';
 import { exportJSON, getConfig } from '../store';
 import type { Rule, RuleWhen } from '../types';
 import { escAttr, escHtml } from './common';
 
-export type Tab = 'rules' | 'lexicons' | 'interest' | 'data';
+export type Tab = 'rules' | 'lexicons' | 'seen' | 'interest' | 'data';
 
 function renderProfiles(): string {
   return (
@@ -89,7 +90,7 @@ export function renderTabs(activeTab: Tab): string {
     '">' +
     label +
     '</button>';
-  return `<div class="ldf-tabs" role="tablist">${t('rules', '规则')}${t('lexicons', '词库')}${t('interest', '兴趣')}${t('data', '数据')}</div>`;
+  return `<div class="ldf-tabs" role="tablist">${t('rules', '规则')}${t('lexicons', '词库')}${t('seen', '已读')}${t('interest', '兴趣')}${t('data', '数据')}</div>`;
 }
 
 export function renderRulesTab(): string {
@@ -229,6 +230,64 @@ export function renderInterestTab(): string {
     '</div>' +
     '<div class="ldf-field"><div class="ldf-hint">评分由板块/标签偏好、标题信号与热度组成；兴趣模式只影响标记与排序，不会直接隐藏主题。所有数据只写在本机，不上传，也不包含帖子正文。</div>' +
     '<div class="ldf-inline" style="margin-top:8px"><button type="button" class="ldf-btn" data-act="interest-reset">清空学习记录</button><span class="ldf-hint">规则、词库和豁免不受影响。</span></div></div>'
+  );
+}
+
+export function renderSeenTab(): string {
+  const profile = loadSeenProfile();
+  const stats = seenStats(profile);
+  const mode = (value: SeenMode, label: string): string =>
+    '<label><input type="radio" name="ldf-seen-mode" value="' +
+    value +
+    '"' +
+    (profile.mode === value ? ' checked' : '') +
+    '><span>' +
+    label +
+    '</span></label>';
+  const options = [3, 6, 10, 15, 30];
+  if (!options.includes(profile.impressionSeconds)) options.push(profile.impressionSeconds);
+  options.sort((a, b) => a - b);
+  const modeHint =
+    profile.mode === 'off'
+      ? '已关闭：不再记录新的刷过行为，已有记录保留。'
+      : profile.mode === 'badge'
+        ? '只显示「刷过 / 新回复」标记，不折叠任何主题。'
+        : '刷过的主题收进列表顶部状态条；点「展开刷过」可随时查看，不会被删除。';
+  return (
+    '<div class="ldf-field"><label>刷过降噪</label><div class="ldf-seg">' +
+    mode('off', '关闭') +
+    mode('badge', '仅标记') +
+    mode('fold', '底部折叠') +
+    '</div><div class="ldf-hint">' +
+    modeHint +
+    '</div></div>' +
+    '<div class="ldf-field"><label for="ldf-seen-seconds">“刷过”的可见时长</label><select class="ldf-select" id="ldf-seen-seconds">' +
+    options
+      .map(
+        (sec) =>
+          '<option value="' +
+          sec +
+          '"' +
+          (sec === profile.impressionSeconds ? ' selected' : '') +
+          '>' +
+          sec +
+          ' 秒</option>',
+      )
+      .join('') +
+    '</select><div class="ldf-hint">主题在列表里累计可见达到这个时长才算刷过；只在页面可见时计时，没滚到的主题不会被误判。</div></div>' +
+    '<div class="ldf-interest-stats">' +
+    '<div class="ldf-interest-stat"><b>' +
+    stats.recorded +
+    '</b><span>条刷过记录</span></div>' +
+    '<div class="ldf-interest-stat"><b>' +
+    stats.followed +
+    '</b><span>条关注主题</span></div>' +
+    '<div class="ldf-interest-stat"><b>' +
+    (profile.mode === 'fold' ? '折叠' : profile.mode === 'badge' ? '仅标记' : '关闭') +
+    '</b><span>当前模式</span></div>' +
+    '</div>' +
+    '<div class="ldf-field"><div class="ldf-hint">「关注」指反复打开、点赞、收藏或手动标过「感兴趣」的主题；它们有新回复时会留在原位并显示数量。所有记录只写在本机，不上传，也不包含帖子正文。</div>' +
+    '<div class="ldf-inline" style="margin-top:8px"><button type="button" class="ldf-btn" data-act="seen-reset">清空刷过记录</button><span class="ldf-hint">不影响规则、词库与兴趣偏好。</span></div></div>'
   );
 }
 

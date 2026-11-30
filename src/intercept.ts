@@ -2,11 +2,13 @@ import type { CompiledState } from './engine';
 import { createDecideCtx, decide, pageHasActiveRule } from './engine';
 import { interestRuntimeActive, interestSortActive, loadInterestProfile, scoreTopic } from './interest';
 import { buildCategoryMap, type CategoryMap, isFilterablePage, pageContext } from './page';
+import { clearSeenJustNow, seenFoldActive, seenRuntimeActive, seenStateFor } from './seen';
 import { getDomTopic } from './topic-dom';
 import type { Config, FilteredEntry, PageInfo, Topic } from './types';
-import { clearInterestRow, decorateInterestRow } from './ui/interest-row';
+import { clearRowMarks, decorateRow } from './ui/interest-row';
 
 const BUCKET_MAX = 1000;
+const TOPIC_CACHE_MAX = 4000;
 
 export interface Host {
   getConfig(): Config;
@@ -26,6 +28,8 @@ interface Bucket {
 
 const buckets = new Map<string, Bucket>();
 const pageHighlights = new Map<string, Map<number, string>>();
+/** 拦截到的主题数据（含预载里的准确回复数），供 DOM 兜底判定复用。 */
+const topicCache = new Map<number, Topic>();
 let currentPage: PageInfo = pageContext(location.href);
 let host: Host | null = null;
 let nativeFetch: typeof fetch | null = null;
@@ -40,6 +44,20 @@ function bucketFor(key: string): Bucket {
     buckets.set(key, b);
   }
   return b;
+}
+
+function rememberTopic(topic: Topic): void {
+  if (!topic || typeof topic.id !== 'number' || !Number.isFinite(topic.id)) return;
+  topicCache.delete(topic.id);
+  topicCache.set(topic.id, topic);
+  if (topicCache.size > TOPIC_CACHE_MAX) {
+    const first = topicCache.keys().next().value;
+    if (typeof first === 'number') topicCache.delete(first);
+  }
+}
+
+function topicForRow(row: HTMLElement, id: number): Topic | null {
+  return topicCache.get(id) ?? getDomTopic(row);
 }
 
 function addToBucket(key: string, entry: FilteredEntry): boolean {
@@ -75,11 +93,13 @@ export function getCurrentPage(): PageInfo {
 
 function needsPayload(pg: PageInfo, cfg: Config): boolean {
   if (!host || !isFilterablePage(pg)) return false;
-  return pageHasActiveRule(host.getState(), pg) || interestSortActive(cfg);
+  return pageHasActiveRule(host.getState(), pg) || interestSortActive(cfg) || seenFoldActive(cfg);
 }
 
 export function syncCurrentPage(): void {
   currentPage = pageContext(location.href);
+  // 翻页后重新允许折叠：当前页刚曝光过的行只在本页会话里保持展开。
+  clearSeenJustNow();
 }
 
 export function processTopicList(
@@ -106,6 +126,7 @@ export function processTopicList(
       body.push(topic);
       continue;
     }
+    rememberTopic(topic);
     const d = decide(topic, state, pg, ctx);
     if (d.kind === 'filter') {
       addToBucket(pg.key, { topic, ruleName: d.rule.name, reason: d.reason });
@@ -130,6 +151,17 @@ export function processTopicList(
     body.splice(0, body.length, ...ranked.map((x) => x.topic));
   }
 
+  // 刷过的主题不删除，只排到正文最后；展开时仍在原列表里。
+  const folded: Topic[] = [];
+  if (seenFoldActive(cfg) && body.length) {
+    const keep: Topic[] = [];
+    for (const topic of body) {
+      if (seenStateFor(topic).fold) folded.push(topic);
+      else keep.push(topic);
+    }
+    body.splice(0, body.length, ...keep);
+  }
+
   highlights.sort((a, b) => a.rank - b.rank);
   if (highlights.length) {
     let hlMap = pageHighlights.get(pg.key);
@@ -141,8 +173,9 @@ export function processTopicList(
   }
 
   // 产品决定：保护高亮帖置顶展示，避免优质内容被噪声淹没（见 tests/samples.ts 断言）。
-  // 预览中的命中主题放到最后，避免推荐排序把“即将隐藏”的帖子顶上来。
-  tl.topics = [...highlights.map((h) => h.topic), ...body, ...previewFiltered];
+  // 预览中的命中主题放到最后，避免推荐排序把“即将隐藏”的帖子顶上来；
+  // 刷过折叠的主题排在预览主题之前，展开后仍在列表末尾。
+  tl.topics = [...highlights.map((h) => h.topic), ...body, ...folded, ...previewFiltered];
 
   if (filtered > 0) {
     host.onBucketChange();
@@ -205,8 +238,9 @@ function domPass(): void {
   const state = host.getState();
   const hasRules = pageHasActiveRule(state, currentPage);
   const interestOn = interestRuntimeActive(cfg);
-  const hasInterestDom = Boolean(document.querySelector('.ldf-interest-wrap'));
-  if (!hasRules && !interestOn && !hasInterestDom) return;
+  const seenOn = seenRuntimeActive(cfg);
+  const hasRowMarks = Boolean(document.querySelector('.ldf-interest-wrap, .ldf-seen-chip, .ldf-folded'));
+  if (!hasRules && !interestOn && !seenOn && !hasRowMarks) return;
   if (!isFilterablePage(currentPage)) return;
   const bucket = buckets.get(currentPage.key);
   const hlMap = pageHighlights.get(currentPage.key);
@@ -215,15 +249,15 @@ function domPass(): void {
   const map = host.getCatMap();
   let bucketChanged = false;
 
-  const decorate = (row: HTMLElement, topic: Topic | null): void => {
-    if (!interestOn) {
-      clearInterestRow(row);
+  const decorate = (row: HTMLElement, topic: Topic | null, allowFold = true): void => {
+    if (!topic) {
+      clearRowMarks(row);
       return;
     }
-    if (topic) decorateInterestRow(row, topic, cfg, map);
+    decorateRow(row, topic, cfg, map, { allowFold });
   };
 
-  document.querySelectorAll<HTMLElement>('tr[data-topic-id]').forEach((row) => {
+  document.querySelectorAll<HTMLElement>('tr[data-topic-id], .topic-list-item[data-topic-id]').forEach((row) => {
     const id = parseInt(row.getAttribute('data-topic-id') || '', 10);
     if (!Number.isFinite(id)) return;
     if (bucket?.map.has(id)) {
@@ -233,13 +267,13 @@ function domPass(): void {
         decorate(row, entry.topic);
       } else {
         hideRow(row);
-        clearInterestRow(row);
+        clearRowMarks(row);
       }
       return;
     }
     if (hlMap?.has(id)) {
       paintRow(row, hlMap.get(id)!);
-      decorate(row, getDomTopic(row));
+      decorate(row, topicForRow(row, id), false);
       return;
     }
     const known = decided.get(id);
@@ -247,23 +281,23 @@ function domPass(): void {
       if (known.kind === 'filter') {
         if (preview) {
           markPreviewRow(row, '');
-          decorate(row, getDomTopic(row));
+          decorate(row, topicForRow(row, id));
         } else {
           hideRow(row);
-          clearInterestRow(row);
+          clearRowMarks(row);
         }
       } else if (known.kind === 'highlight') {
         paintRow(row, known.color || '#1ca551');
-        decorate(row, getDomTopic(row));
+        decorate(row, topicForRow(row, id), false);
       } else {
-        decorate(row, getDomTopic(row));
+        decorate(row, topicForRow(row, id));
       }
       return;
     }
 
-    const topic = getDomTopic(row);
+    const topic = topicForRow(row, id);
     if (!topic) {
-      clearInterestRow(row);
+      clearRowMarks(row);
       return;
     }
     if (!hasRules) {
@@ -280,7 +314,7 @@ function domPass(): void {
         decorate(row, topic);
       } else {
         hideRow(row);
-        clearInterestRow(row);
+        clearRowMarks(row);
       }
       if (cfg.debug) host?.log('DOM兜底过滤', topic.title, '=>', d.rule.name, d.reason);
     } else if (d.kind === 'highlight') {
@@ -292,7 +326,7 @@ function domPass(): void {
       }
       m.set(id, d.color);
       paintRow(row, d.color);
-      decorate(row, topic);
+      decorate(row, topic, false);
     } else {
       decided.set(id, { kind: 'keep' });
       decorate(row, topic);

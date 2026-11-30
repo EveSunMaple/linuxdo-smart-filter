@@ -14,6 +14,10 @@ export interface GmStubOptions {
   fresh?: boolean;
   /** 测试默认关闭兴趣学习；兴趣用例显式打开，避免旧用例被额外 DOM/事件干扰。 */
   interestMode?: 'off' | 'highlight' | 'sort';
+  /** 测试默认关闭刷过降噪；相关用例显式打开。 */
+  seenMode?: 'off' | 'badge' | 'fold';
+  /** 刷过判定使用的可见时长（秒）。 */
+  seenSeconds?: number;
 }
 
 /** 安装注入脚本依赖的 GM_* API；每个测试重新 import 模块前调用一次。 */
@@ -29,6 +33,13 @@ export function installGmStubs(opts: GmStubOptions = {}): GmEnv {
     tags: {},
     rated: {},
     events: 0,
+    updatedAt: Date.now(),
+  };
+  store.ldf_seen_v1 = {
+    version: 1,
+    mode: opts.seenMode ?? 'off',
+    impressionSeconds: opts.seenSeconds ?? 6,
+    topics: {},
     updatedAt: Date.now(),
   };
   Object.assign(store, opts.initial ?? {});

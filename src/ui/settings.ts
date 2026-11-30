@@ -3,6 +3,7 @@ import { hasAnyCondition } from '../engine';
 import { exportInterestShare, mergeInterestShare, resetInterestLearning, setInterestMode } from '../interest';
 import { newRuleId, RULE_COLORS } from '../presets';
 import { applyProfile, type ProfileId } from '../profiles';
+import { resetSeenHistory, setImpressionSeconds, setSeenMode } from '../seen';
 import { decodeShare, encodeShare, type SharePayload } from '../share';
 import { getConfig, importJSON, resetLexicons, resetPresets } from '../store';
 import type { Rule, RuleWhen } from '../types';
@@ -15,6 +16,7 @@ import {
   renderInterestTab,
   renderLexiconsTab,
   renderRulesTab,
+  renderSeenTab,
   renderTabs,
   type Tab,
 } from './settings-render';
@@ -151,9 +153,11 @@ function renderBox(): void {
         ? renderRulesTab()
         : tab === 'lexicons'
           ? renderLexiconsTab()
-          : tab === 'interest'
-            ? renderInterestTab()
-            : renderDataTab()) +
+          : tab === 'seen'
+            ? renderSeenTab()
+            : tab === 'interest'
+              ? renderInterestTab()
+              : renderDataTab()) +
     '</div>' +
     renderFooter(inEditor) +
     '</div>';
@@ -206,6 +210,7 @@ function bindBox(inEditor: boolean): void {
   }
   if (tab === 'rules') bindRulesTab();
   else if (tab === 'lexicons') bindLexiconsTab();
+  else if (tab === 'seen') bindSeenTab();
   else if (tab === 'interest') bindInterestTab();
   else bindDataTab();
 }
@@ -444,6 +449,38 @@ function bindLexiconsTab(): void {
     app().recompile();
     renderBox();
     toast('词库已恢复默认');
+  });
+}
+
+function bindSeenTab(): void {
+  const box = modal!;
+  box.querySelectorAll<HTMLInputElement>('input[name="ldf-seen-mode"]').forEach((radio) => {
+    radio.addEventListener('change', () => {
+      if (!radio.checked) return;
+      setSeenMode(radio.value as 'off' | 'badge' | 'fold');
+      renderBox();
+      window.dispatchEvent(new Event('ldf:refresh'));
+      toast(
+        radio.value === 'off'
+          ? '已关闭刷过降噪，已有记录保留'
+          : radio.value === 'badge'
+            ? '已切换为仅标记，不再折叠主题'
+            : '已开启底部折叠，刷过的主题会收进状态条',
+      );
+    });
+  });
+  box.querySelector<HTMLSelectElement>('#ldf-seen-seconds')?.addEventListener('change', (e) => {
+    const sec = parseInt((e.target as HTMLSelectElement).value, 10);
+    if (!Number.isFinite(sec)) return;
+    setImpressionSeconds(sec);
+    toast(`已把「刷过」判定调整为可见 ${sec} 秒`);
+  });
+  box.querySelector('[data-act="seen-reset"]')?.addEventListener('click', () => {
+    if (!confirm('清空本地刷过记录？规则、词库和兴趣偏好不受影响。')) return;
+    resetSeenHistory();
+    renderBox();
+    window.dispatchEvent(new Event('ldf:refresh'));
+    toast('刷过记录已清空');
   });
 }
 

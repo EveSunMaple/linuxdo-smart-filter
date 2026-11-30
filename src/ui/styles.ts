@@ -42,6 +42,9 @@ export const CSS = `
 .ldf-bucket-main b { color: var(--ldf-fg); }
 .ldf-bucket-actions { display: flex; gap: 6px; margin-left: auto; }
 .ldf-bucket-btn { font-size: 12.5px; padding: 3px 9px; }
+tr.ldf-folded, .topic-list-item.ldf-folded { display: none !important; }
+html.ldf-seen-open tr.ldf-folded { display: table-row !important; }
+html.ldf-seen-open .topic-list-item.ldf-folded { display: block !important; }
 .ldf-profiles { margin-bottom: 14px; }
 .ldf-profiles-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; font-size: 13px; }
 .ldf-profile-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px; }
@@ -53,6 +56,8 @@ export const CSS = `
 .ldf-interest-wrap { display: inline-flex; align-items: center; gap: 5px; margin-left: 7px; vertical-align: middle; }
 .ldf-interest-badge { display: inline-flex; align-items: center; white-space: nowrap; font-size: 11px; line-height: 18px; padding: 0 7px; border-radius: 999px; color: var(--ldf-accent); background: var(--ldf-accent-soft); border: 1px solid color-mix(in srgb, var(--ldf-accent) 30%, transparent); cursor: help; }
 .ldf-interest-badge.ldf-interest-cold { color: var(--ldf-muted); background: var(--ldf-chip); border-color: var(--ldf-border); }
+.ldf-seen-chip { display: inline-flex; align-items: center; white-space: nowrap; font-size: 11px; line-height: 18px; padding: 0 7px; border-radius: 999px; color: var(--ldf-muted); background: var(--ldf-chip); border: 1px solid var(--ldf-border); cursor: help; }
+.ldf-seen-chip.ldf-seen-new { color: var(--ldf-accent); background: var(--ldf-accent-soft); border-color: color-mix(in srgb, var(--ldf-accent) 30%, transparent); }
 .ldf-interest-actions { display: inline-flex; gap: 3px; opacity: 0; transition: opacity .12s; }
 tr:hover .ldf-interest-actions, .ldf-interest-actions:focus-within { opacity: 1; }
 .ldf-interest-btn { font: inherit; font-size: 11px; line-height: 18px; padding: 0 6px; color: var(--ldf-muted); background: var(--ldf-bg); border: 1px solid var(--ldf-border); border-radius: 999px; cursor: pointer; transition: color .12s, border-color .12s, background-color .12s; }
@@ -112,7 +117,7 @@ tr:hover .ldf-interest-actions, .ldf-interest-actions:focus-within { opacity: 1;
 .ldf-modal-sub { font-size: 12px; color: var(--ldf-muted); margin-top: 2px; }
 .ldf-modal-close { border: 0; background: transparent; color: var(--ldf-muted); font-size: 20px; cursor: pointer; line-height: 1; }
 .ldf-modal-close:hover { color: var(--ldf-fg); }
-.ldf-tabs { display: flex; gap: 4px; padding: 0 18px; border-bottom: 1px solid var(--ldf-border); }
+.ldf-tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 18px; border-bottom: 1px solid var(--ldf-border); }
 .ldf-tab { border: 0; background: transparent; color: var(--ldf-muted); font: inherit; font-size: 13.5px; padding: 10px 10px 8px; cursor: pointer; border-bottom: 2px solid transparent; margin-bottom: -1px; transition: color .12s; }
 .ldf-tab:hover { color: var(--ldf-fg); }
 .ldf-tab.ldf-on { color: var(--ldf-accent); border-bottom-color: var(--ldf-accent); font-weight: 600; }

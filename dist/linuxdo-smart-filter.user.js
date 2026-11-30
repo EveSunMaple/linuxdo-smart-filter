@@ -2,7 +2,7 @@
 // @name         LinuxDo Smart Filter
 // @name:zh-CN   LinuxDo 智能降噪过滤器
 // @namespace    https://github.com/EveSunMaple
-// @version      0.3.0
+// @version      0.4.0
 // @description  Filter low-value topics on linux.do by category/tags/title triage, with whitelist protection for quality posts
 // @description:zh-CN  按板块/标签/标题内容分诊过滤 linux.do 低信息量主题，优质帖保护高亮，支持预设与自定义规则
 // @author       EveSunMaple
@@ -686,6 +686,187 @@
     return { positive, negative };
   }
 
+  // src/seen.ts
+  var KEY2 = "ldf_seen_v1";
+  var VERSION2 = 1;
+  var DEFAULT_IMPRESSION_SECONDS = 6;
+  var MIN_IMPRESSION_SECONDS = 1;
+  var MAX_IMPRESSION_SECONDS = 60;
+  var MAX_TOPICS = 2e3;
+  var cached2 = null;
+  var recent = /* @__PURE__ */ new Set();
+  function readRaw2() {
+    try {
+      if (typeof GM_getValue === "function") return GM_getValue(KEY2, null);
+    } catch {
+    }
+    try {
+      const s = localStorage.getItem(KEY2);
+      return s ? JSON.parse(s) : null;
+    } catch {
+      return null;
+    }
+  }
+  function writeRaw2(p) {
+    try {
+      if (typeof GM_setValue === "function") {
+        GM_setValue(KEY2, p);
+        return;
+      }
+    } catch {
+    }
+    try {
+      localStorage.setItem(KEY2, JSON.stringify(p));
+    } catch {
+    }
+  }
+  function clampSeconds(v) {
+    const n = typeof v === "number" && Number.isFinite(v) ? v : DEFAULT_IMPRESSION_SECONDS;
+    return Math.max(MIN_IMPRESSION_SECONDS, Math.min(MAX_IMPRESSION_SECONDS, Math.round(n)));
+  }
+  function normalizeMode2(x) {
+    return x === "off" || x === "badge" || x === "fold" ? x : "fold";
+  }
+  function countOf(v) {
+    return typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.min(9999, Math.floor(v)) : 0;
+  }
+  function normalizeEntry(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    const r = raw;
+    const e = {};
+    if (typeof r.p === "number" && Number.isFinite(r.p) && r.p >= 0) e.p = Math.floor(r.p);
+    if (typeof r.t === "number" && Number.isFinite(r.t) && r.t > 0) e.t = r.t;
+    const o = countOf(r.o);
+    const w = countOf(r.w);
+    const k = countOf(r.k);
+    if (o) e.o = o;
+    if (w) e.w = w;
+    if (k) e.k = k;
+    return e;
+  }
+  function pruneTopics(topics) {
+    const entries = Object.entries(topics).filter(([id]) => Number.isFinite(parseInt(id, 10)));
+    if (entries.length <= MAX_TOPICS) return Object.fromEntries(entries);
+    entries.sort((a, b) => (b[1].t || 0) - (a[1].t || 0));
+    return Object.fromEntries(entries.slice(0, MAX_TOPICS));
+  }
+  function normalizeProfile2(raw) {
+    const r = raw ?? {};
+    const topics = {};
+    if (r.topics && typeof r.topics === "object") {
+      for (const [id, value] of Object.entries(r.topics)) {
+        if (!Number.isFinite(parseInt(id, 10))) continue;
+        const e = normalizeEntry(value);
+        if (e) topics[id] = e;
+      }
+    }
+    return {
+      version: VERSION2,
+      mode: normalizeMode2(r.mode),
+      impressionSeconds: clampSeconds(r.impressionSeconds),
+      topics: pruneTopics(topics),
+      updatedAt: typeof r.updatedAt === "number" && Number.isFinite(r.updatedAt) && r.updatedAt > 0 ? r.updatedAt : Date.now()
+    };
+  }
+  function loadSeenProfile() {
+    if (cached2) return cached2;
+    cached2 = normalizeProfile2(readRaw2());
+    return cached2;
+  }
+  function saveSeenProfile(profile) {
+    cached2 = normalizeProfile2(profile);
+    writeRaw2(cached2);
+  }
+  function setSeenMode(mode) {
+    const p = loadSeenProfile();
+    p.mode = normalizeMode2(mode);
+    p.updatedAt = Date.now();
+    recent.clear();
+    saveSeenProfile(p);
+  }
+  function setImpressionSeconds(seconds) {
+    const p = loadSeenProfile();
+    p.impressionSeconds = clampSeconds(seconds);
+    p.updatedAt = Date.now();
+    saveSeenProfile(p);
+  }
+  function impressionMs() {
+    return loadSeenProfile().impressionSeconds * 1e3;
+  }
+  function resetSeenHistory() {
+    const p = loadSeenProfile();
+    p.topics = {};
+    p.updatedAt = Date.now();
+    recent.clear();
+    saveSeenProfile(p);
+  }
+  function seenRuntimeActive(cfg) {
+    if (cfg && !cfg.masterEnabled) return false;
+    return loadSeenProfile().mode !== "off";
+  }
+  function seenFoldActive(cfg) {
+    if (cfg && (!cfg.masterEnabled || cfg.filterMode === "preview")) return false;
+    return loadSeenProfile().mode === "fold";
+  }
+  function markSeen(topic, kind) {
+    const p = loadSeenProfile();
+    if (p.mode === "off") return false;
+    if (!topic || typeof topic.id !== "number" || !Number.isFinite(topic.id)) return false;
+    const id = String(topic.id);
+    const entry = p.topics[id] ? { ...p.topics[id] } : {};
+    if (typeof topic.posts_count === "number" && Number.isFinite(topic.posts_count) && topic.posts_count >= 0) {
+      entry.p = Math.floor(topic.posts_count);
+    }
+    entry.t = Date.now();
+    if (kind === "open") entry.o = Math.min(9999, (entry.o || 0) + 1);
+    else if (kind === "dwell") entry.w = Math.min(9999, (entry.w || 0) + 1);
+    else if (kind === "like") entry.k = (entry.k || 0) | 1;
+    else if (kind === "bookmark") entry.k = (entry.k || 0) | 2;
+    p.topics[id] = entry;
+    p.topics = pruneTopics(p.topics);
+    p.updatedAt = entry.t;
+    saveSeenProfile(p);
+    if (kind === "impression") recent.add(topic.id);
+    return true;
+  }
+  function seenJustNow(id) {
+    return recent.has(id);
+  }
+  function clearSeenJustNow() {
+    recent.clear();
+  }
+  function seenStateFor(topic, profile = loadSeenProfile(), interest = loadInterestProfile()) {
+    const rating = interest.rated[String(topic.id)] || 0;
+    const entry = profile.topics[String(topic.id)];
+    if (!entry) {
+      return { kind: "new", newReplies: 0, followed: false, fold: false, rating };
+    }
+    const prev = entry.p;
+    const cur = topic.posts_count;
+    const newReplies = typeof prev === "number" && typeof cur === "number" && Number.isFinite(prev) && Number.isFinite(cur) && cur > prev ? Math.floor(cur - prev) : 0;
+    const followed = rating === 1 || (entry.o || 0) >= 2 || (entry.k || 0) > 0;
+    let baseFold;
+    if (rating === -1) baseFold = true;
+    else if (rating === 1) baseFold = false;
+    else if (newReplies > 0) baseFold = !followed;
+    else baseFold = true;
+    return {
+      kind: newReplies > 0 ? "updated" : "seen",
+      newReplies,
+      followed,
+      fold: profile.mode === "fold" && baseFold,
+      rating
+    };
+  }
+  function seenStats(profile = loadSeenProfile()) {
+    const interest = loadInterestProfile();
+    let followed = 0;
+    for (const [id, e] of Object.entries(profile.topics)) {
+      if (interest.rated[id] === 1 || (e.o || 0) >= 2 || (e.k || 0) > 0) followed++;
+    }
+    return { recorded: Object.keys(profile.topics).length, followed };
+  }
+
   // src/topic-dom.ts
   function intOf(el) {
     if (!el) return void 0;
@@ -778,9 +959,11 @@
   }
 
   // src/ui/interest-row.ts
-  function clearInterestRow(row) {
+  function clearRowMarks(row) {
     row.querySelector(".ldf-interest-wrap")?.remove();
-    delete row.dataset.ldfInterestKey;
+    row.classList.remove("ldf-folded");
+    delete row.dataset.ldfRowKey;
+    delete row.dataset.ldfSeenUpdated;
   }
   function makeButton(value, label, cls, rating, topicId) {
     const btn = document.createElement("button");
@@ -796,45 +979,82 @@
     }
     return btn;
   }
-  function decorateInterestRow(row, topic, cfg, map = null) {
-    if (!interestRuntimeActive(cfg)) {
-      clearInterestRow(row);
+  function makeSeenChip(state) {
+    const chip = document.createElement("span");
+    chip.className = `ldf-seen-chip${state.kind === "updated" ? " ldf-seen-new" : ""}`;
+    if (state.kind === "updated") {
+      chip.textContent = state.followed ? `${state.newReplies} 条新回复` : `刷过 · ${state.newReplies} 条新回复`;
+      chip.title = state.followed ? `你关注过这条主题，自上次刷过后新增 ${state.newReplies} 条回复` : `已刷过，之后新增 ${state.newReplies} 条回复；已收进「已刷过」，可在列表顶部展开`;
+    } else {
+      chip.textContent = "刷过";
+      chip.title = "你已经在列表里刷到过这条主题；折叠只是收起，不会删除";
+    }
+    return chip;
+  }
+  function decorateRow(row, topic, cfg, map = null, opts = {}) {
+    const interestOn = interestRuntimeActive(cfg);
+    const seenOn = seenRuntimeActive(cfg);
+    if (!interestOn && !seenOn) {
+      clearRowMarks(row);
       return;
     }
-    const profile = loadInterestProfile();
-    const rating = profile.rated[String(topic.id)] || 0;
-    const key = `${profile.updatedAt}:${profile.events}:${profile.mode}:${rating}`;
-    if (row.dataset.ldfInterestKey === key && row.querySelector(".ldf-interest-wrap")) return;
+    const interest = loadInterestProfile();
+    const seenProfile = loadSeenProfile();
+    const rating = interest.rated[String(topic.id)] || 0;
+    const seenState = seenOn ? seenStateFor(topic, seenProfile, interest) : null;
+    const fold = Boolean(seenState?.fold && seenFoldActive(cfg) && opts.allowFold !== false && !seenJustNow(topic.id));
+    const key = [
+      interestOn ? `${interest.mode}:${interest.events}:${rating}` : "i0",
+      seenState ? `s${seenProfile.mode}:${seenState.kind}:${seenState.newReplies}:${seenState.followed}:${fold}` : "s0"
+    ].join("|");
+    if (row.dataset.ldfRowKey === key && row.querySelector(".ldf-interest-wrap")) {
+      row.classList.toggle("ldf-folded", fold);
+      return;
+    }
     const titleEl = row.querySelector("a.raw-topic-link, a.title, .topic-list-item-title");
     const anchor = titleEl?.closest("a") ?? titleEl;
     if (!anchor?.parentElement) {
-      clearInterestRow(row);
+      clearRowMarks(row);
       return;
     }
     row.querySelector(".ldf-interest-wrap")?.remove();
     const wrap = document.createElement("span");
     wrap.className = "ldf-interest-wrap";
-    const scored = scoreTopic(topic, cfg.lexicons, profile, map);
-    if (interestReady(profile) && Math.abs(scored.score) >= 2.5) {
-      const badge = document.createElement("span");
-      badge.className = `ldf-interest-badge${scored.score < 0 ? " ldf-interest-cold" : ""}`;
-      badge.textContent = scored.score < 0 ? "少看" : "为你推荐";
-      badge.title = formatInterestReason(scored);
-      wrap.appendChild(badge);
+    if (interestOn) {
+      const scored = scoreTopic(topic, cfg.lexicons, interest, map);
+      if (interestReady(interest) && Math.abs(scored.score) >= 2.5) {
+        const badge = document.createElement("span");
+        badge.className = `ldf-interest-badge${scored.score < 0 ? " ldf-interest-cold" : ""}`;
+        badge.textContent = scored.score < 0 ? "少看" : "为你推荐";
+        badge.title = formatInterestReason(scored);
+        wrap.appendChild(badge);
+      }
     }
-    const actions = document.createElement("span");
-    actions.className = "ldf-interest-actions";
-    actions.appendChild(makeButton(1, "感兴趣", "like", rating, topic.id));
-    actions.appendChild(makeButton(-1, "少看", "dislike", rating, topic.id));
-    wrap.appendChild(actions);
+    if (seenState && seenState.kind !== "new") wrap.appendChild(makeSeenChip(seenState));
+    if (interestOn) {
+      const actions = document.createElement("span");
+      actions.className = "ldf-interest-actions";
+      actions.appendChild(makeButton(1, "感兴趣", "like", rating, topic.id));
+      actions.appendChild(makeButton(-1, "少看", "dislike", rating, topic.id));
+      wrap.appendChild(actions);
+    }
+    if (!wrap.childNodes.length) {
+      clearRowMarks(row);
+      return;
+    }
     anchor.insertAdjacentElement("afterend", wrap);
-    row.dataset.ldfInterestKey = key;
+    row.dataset.ldfRowKey = key;
+    row.classList.toggle("ldf-folded", fold);
+    if (seenState?.kind === "updated") row.dataset.ldfSeenUpdated = "1";
+    else delete row.dataset.ldfSeenUpdated;
   }
 
   // src/intercept.ts
   var BUCKET_MAX = 1e3;
+  var TOPIC_CACHE_MAX = 4e3;
   var buckets = /* @__PURE__ */ new Map();
   var pageHighlights = /* @__PURE__ */ new Map();
+  var topicCache = /* @__PURE__ */ new Map();
   var currentPage = pageContext(location.href);
   var host = null;
   var nativeFetch = null;
@@ -848,6 +1068,18 @@
       buckets.set(key, b);
     }
     return b;
+  }
+  function rememberTopic(topic) {
+    if (!topic || typeof topic.id !== "number" || !Number.isFinite(topic.id)) return;
+    topicCache.delete(topic.id);
+    topicCache.set(topic.id, topic);
+    if (topicCache.size > TOPIC_CACHE_MAX) {
+      const first = topicCache.keys().next().value;
+      if (typeof first === "number") topicCache.delete(first);
+    }
+  }
+  function topicForRow(row, id) {
+    return topicCache.get(id) ?? getDomTopic(row);
   }
   function addToBucket(key, entry) {
     const b = bucketFor(key);
@@ -878,10 +1110,11 @@
   }
   function needsPayload(pg, cfg) {
     if (!host || !isFilterablePage(pg)) return false;
-    return pageHasActiveRule(host.getState(), pg) || interestSortActive(cfg);
+    return pageHasActiveRule(host.getState(), pg) || interestSortActive(cfg) || seenFoldActive(cfg);
   }
   function syncCurrentPage() {
     currentPage = pageContext(location.href);
+    clearSeenJustNow();
   }
   function processTopicList(pg, obj) {
     if (!host) return null;
@@ -902,6 +1135,7 @@
         body.push(topic);
         continue;
       }
+      rememberTopic(topic);
       const d = decide(topic, state, pg, ctx);
       if (d.kind === "filter") {
         addToBucket(pg.key, { topic, ruleName: d.rule.name, reason: d.reason });
@@ -921,6 +1155,15 @@
       const ranked = body.map((topic) => ({ topic, score: scoreTopic(topic, cfg.lexicons, profile, map).score })).sort((a, b) => b.score - a.score);
       body.splice(0, body.length, ...ranked.map((x) => x.topic));
     }
+    const folded = [];
+    if (seenFoldActive(cfg) && body.length) {
+      const keep = [];
+      for (const topic of body) {
+        if (seenStateFor(topic).fold) folded.push(topic);
+        else keep.push(topic);
+      }
+      body.splice(0, body.length, ...keep);
+    }
     highlights.sort((a, b) => a.rank - b.rank);
     if (highlights.length) {
       let hlMap = pageHighlights.get(pg.key);
@@ -930,7 +1173,7 @@
       }
       for (const h of highlights) hlMap.set(h.topic.id, h.color);
     }
-    tl.topics = [...highlights.map((h) => h.topic), ...body, ...previewFiltered];
+    tl.topics = [...highlights.map((h) => h.topic), ...body, ...folded, ...previewFiltered];
     if (filtered > 0) {
       host.onBucketChange();
       if (pg.key === currentPage.key) scheduleDomPass();
@@ -979,8 +1222,9 @@
     const state = host.getState();
     const hasRules = pageHasActiveRule(state, currentPage);
     const interestOn = interestRuntimeActive(cfg);
-    const hasInterestDom = Boolean(document.querySelector(".ldf-interest-wrap"));
-    if (!hasRules && !interestOn && !hasInterestDom) return;
+    const seenOn = seenRuntimeActive(cfg);
+    const hasRowMarks = Boolean(document.querySelector(".ldf-interest-wrap, .ldf-seen-chip, .ldf-folded"));
+    if (!hasRules && !interestOn && !seenOn && !hasRowMarks) return;
     if (!isFilterablePage(currentPage)) return;
     const bucket = buckets.get(currentPage.key);
     const hlMap = pageHighlights.get(currentPage.key);
@@ -988,14 +1232,14 @@
     const ctx = createDecideCtx(cfg.lexicons, cfg.exemptions);
     const map = host.getCatMap();
     let bucketChanged = false;
-    const decorate = (row, topic) => {
-      if (!interestOn) {
-        clearInterestRow(row);
+    const decorate = (row, topic, allowFold = true) => {
+      if (!topic) {
+        clearRowMarks(row);
         return;
       }
-      if (topic) decorateInterestRow(row, topic, cfg, map);
+      decorateRow(row, topic, cfg, map, { allowFold });
     };
-    document.querySelectorAll("tr[data-topic-id]").forEach((row) => {
+    document.querySelectorAll("tr[data-topic-id], .topic-list-item[data-topic-id]").forEach((row) => {
       const id = parseInt(row.getAttribute("data-topic-id") || "", 10);
       if (!Number.isFinite(id)) return;
       if (bucket?.map.has(id)) {
@@ -1005,13 +1249,13 @@
           decorate(row, entry.topic);
         } else {
           hideRow(row);
-          clearInterestRow(row);
+          clearRowMarks(row);
         }
         return;
       }
       if (hlMap?.has(id)) {
         paintRow(row, hlMap.get(id));
-        decorate(row, getDomTopic(row));
+        decorate(row, topicForRow(row, id), false);
         return;
       }
       const known = decided.get(id);
@@ -1019,22 +1263,22 @@
         if (known.kind === "filter") {
           if (preview) {
             markPreviewRow(row, "");
-            decorate(row, getDomTopic(row));
+            decorate(row, topicForRow(row, id));
           } else {
             hideRow(row);
-            clearInterestRow(row);
+            clearRowMarks(row);
           }
         } else if (known.kind === "highlight") {
           paintRow(row, known.color || "#1ca551");
-          decorate(row, getDomTopic(row));
+          decorate(row, topicForRow(row, id), false);
         } else {
-          decorate(row, getDomTopic(row));
+          decorate(row, topicForRow(row, id));
         }
         return;
       }
-      const topic = getDomTopic(row);
+      const topic = topicForRow(row, id);
       if (!topic) {
-        clearInterestRow(row);
+        clearRowMarks(row);
         return;
       }
       if (!hasRules) {
@@ -1051,7 +1295,7 @@
           decorate(row, topic);
         } else {
           hideRow(row);
-          clearInterestRow(row);
+          clearRowMarks(row);
         }
         if (cfg.debug) host?.log("DOM兜底过滤", topic.title, "=>", d.rule.name, d.reason);
       } else if (d.kind === "highlight") {
@@ -1063,7 +1307,7 @@
         }
         m.set(id, d.color);
         paintRow(row, d.color);
-        decorate(row, topic);
+        decorate(row, topic, false);
       } else {
         decided.set(id, { kind: "keep" });
         decorate(row, topic);
@@ -1615,31 +1859,31 @@
   }
 
   // src/store.ts
-  var KEY2 = "ldf_config_v1";
+  var KEY3 = "ldf_config_v1";
   var CONFIG_VERSION = 1;
-  var cached2 = null;
-  function readRaw2() {
+  var cached3 = null;
+  function readRaw3() {
     try {
-      if (typeof GM_getValue === "function") return GM_getValue(KEY2, null);
+      if (typeof GM_getValue === "function") return GM_getValue(KEY3, null);
     } catch {
     }
     try {
-      const s = localStorage.getItem(KEY2);
+      const s = localStorage.getItem(KEY3);
       return s ? JSON.parse(s) : null;
     } catch {
       return null;
     }
   }
-  function writeRaw2(cfg) {
+  function writeRaw3(cfg) {
     try {
       if (typeof GM_setValue === "function") {
-        GM_setValue(KEY2, cfg);
+        GM_setValue(KEY3, cfg);
         return;
       }
     } catch {
     }
     try {
-      localStorage.setItem(KEY2, JSON.stringify(cfg));
+      localStorage.setItem(KEY3, JSON.stringify(cfg));
     } catch {
     }
   }
@@ -1756,14 +2000,14 @@
     };
   }
   function loadConfig() {
-    if (cached2) return cached2;
-    const raw = readRaw2();
+    if (cached3) return cached3;
+    const raw = readRaw3();
     if (!raw || typeof raw !== "object") {
-      cached2 = createDefaultConfig();
-      return cached2;
+      cached3 = createDefaultConfig();
+      return cached3;
     }
     const r = raw;
-    cached2 = {
+    cached3 = {
       version: CONFIG_VERSION,
       masterEnabled: r.masterEnabled !== false,
       debug: r.debug === true,
@@ -1774,10 +2018,10 @@
       lexicons: normalizeLexicons(r.lexicons),
       exemptions: normalizeExemptions(r.exemptions)
     };
-    return cached2;
+    return cached3;
   }
   function saveConfig() {
-    if (cached2) writeRaw2(cached2);
+    if (cached3) writeRaw3(cached3);
   }
   function getConfig() {
     return loadConfig();
@@ -1901,6 +2145,28 @@
   var bar = null;
   var lastHtml = "";
   var raf = 0;
+  var SEEN_OPEN_KEY = "ldf_seen_open";
+  function seenOpen() {
+    try {
+      return sessionStorage.getItem(SEEN_OPEN_KEY) === "1";
+    } catch {
+      return false;
+    }
+  }
+  function setSeenOpen(open) {
+    document.documentElement.classList.toggle("ldf-seen-open", open);
+    try {
+      if (open) sessionStorage.setItem(SEEN_OPEN_KEY, "1");
+      else sessionStorage.removeItem(SEEN_OPEN_KEY);
+    } catch {
+    }
+  }
+  function foldedCount() {
+    return document.querySelectorAll(".ldf-folded").length;
+  }
+  function foldedUpdatedCount() {
+    return document.querySelectorAll('.ldf-folded[data-ldf-seen-updated="1"]').length;
+  }
   function buildBar() {
     if (bar) return bar;
     const el = document.createElement("div");
@@ -1912,6 +2178,11 @@
       if (!btn) return;
       if (btn.dataset.act === "view") {
         app().openDrawer();
+        return;
+      }
+      if (btn.dataset.act === "seen") {
+        setSeenOpen(!seenOpen());
+        scheduleRender();
         return;
       }
       if (btn.dataset.act === "mode") {
@@ -1940,7 +2211,8 @@
     const cfg = app().getConfig();
     const page = getCurrentPage();
     const count = filteredCount();
-    if (!cfg.masterEnabled || !isFilterablePage(page) || count < 1) {
+    const folded = foldedCount();
+    if (!cfg.masterEnabled || !isFilterablePage(page) || count < 1 && folded < 1) {
       removeBar();
       return;
     }
@@ -1964,7 +2236,33 @@
       }
     }
     el.dataset.mode = preview ? "preview" : "active";
-    const html = preview ? '<span class="ldf-bucket-main">预览：<b>' + escHtml(count) + '</b> 条主题开启降噪后会被隐藏，目前仅淡化显示</span><span class="ldf-bucket-actions"><button type="button" class="ldf-btn ldf-bucket-btn" data-act="view">查看原因</button><button type="button" class="ldf-btn ldf-primary ldf-bucket-btn" data-act="mode">开启降噪</button></span>' : '<span class="ldf-bucket-main">已过滤 <b>' + escHtml(count) + '</b> 条主题</span><span class="ldf-bucket-actions"><button type="button" class="ldf-btn ldf-bucket-btn" data-act="view">查看原因</button><button type="button" class="ldf-btn ldf-bucket-btn" data-act="mode">先显示</button></span>';
+    const open = seenOpen();
+    const parts = [];
+    if (count > 0) {
+      parts.push(
+        preview ? `预览：<b>${escHtml(count)}</b> 条主题开启降噪后会被隐藏，目前仅淡化显示` : `已过滤 <b>${escHtml(count)}</b> 条主题`
+      );
+    }
+    if (folded > 0) {
+      const updated = foldedUpdatedCount();
+      const note = updated > 0 ? `（其中 <b>${escHtml(updated)}</b> 条有新回复）` : "";
+      parts.push(`已刷过 <b>${escHtml(folded)}</b> 条${note}`);
+    }
+    const actions = [];
+    if (count > 0) {
+      actions.push('<button type="button" class="ldf-btn ldf-bucket-btn" data-act="view">查看原因</button>');
+    }
+    if (folded > 0) {
+      actions.push(
+        '<button type="button" class="ldf-btn ldf-bucket-btn" data-act="seen">' + (open ? "收起刷过" : "展开刷过") + "</button>"
+      );
+    }
+    if (count > 0) {
+      actions.push(
+        '<button type="button" class="ldf-btn' + (preview ? " ldf-primary" : "") + ' ldf-bucket-btn" data-act="mode">' + (preview ? "开启降噪" : "先显示") + "</button>"
+      );
+    }
+    const html = '<span class="ldf-bucket-main">' + parts.join(" · ") + '</span><span class="ldf-bucket-actions">' + actions.join("") + "</span>";
     if (lastHtml !== html) {
       el.innerHTML = html;
       lastHtml = html;
@@ -1978,6 +2276,7 @@
     });
   }
   function installBucketBar() {
+    setSeenOpen(seenOpen());
     window.addEventListener("ldf:bucket", scheduleRender);
     window.addEventListener("ldf:page", scheduleRender);
     window.addEventListener("ldf:refresh", scheduleRender);
@@ -2082,6 +2381,7 @@
   // src/ui/interest-ui.ts
   var PENDING_KEY = "ldf_pending_topic";
   var DWELL_MIN_MS = 5e3;
+  var IMPRESSION_TICK_MS = 500;
   function isOwnUi(el) {
     return Boolean(el.closest("#ldf-drawer, #ldf-modal, #ldf-welcome, #ldf-bucket-bar, #ldf-toast-host"));
   }
@@ -2130,7 +2430,10 @@
     if (like) {
       if (!pressed(like)) {
         const topic = getTopicFromDocument();
-        if (topic) recordInterest(topic, "like");
+        if (topic) {
+          recordInterest(topic, "like");
+          markSeen(topic, "like");
+        }
       }
       return true;
     }
@@ -2138,7 +2441,10 @@
     if (bookmark) {
       if (!pressed(bookmark)) {
         const topic = getTopicFromDocument();
-        if (topic) recordInterest(topic, "bookmark");
+        if (topic) {
+          recordInterest(topic, "bookmark");
+          markSeen(topic, "bookmark");
+        }
       }
       return true;
     }
@@ -2155,6 +2461,7 @@
     if (!topic || topic.id !== id) return;
     savePending(topic);
     recordInterest(topic, "open");
+    markSeen(topic, "open");
   }
   function setupDwell(signal) {
     const urlId = topicIdFromHref(location.pathname);
@@ -2174,6 +2481,7 @@
       pause();
       if (activeMs < DWELL_MIN_MS) return;
       recordInterest(topic, "dwell", { seconds: activeMs / 1e3 });
+      markSeen(topic, "dwell");
       recorded = true;
     };
     document.addEventListener(
@@ -2189,6 +2497,64 @@
       { signal }
     );
     window.addEventListener("pagehide", flush, { signal });
+  }
+  function setupImpressions(signal) {
+    if (!isFilterablePage(pageContext(location.href))) return;
+    if (typeof IntersectionObserver !== "function") return;
+    const active = /* @__PURE__ */ new Set();
+    const elapsed = /* @__PURE__ */ new Map();
+    const recorded = /* @__PURE__ */ new Set();
+    const io = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting && entry.intersectionRatio >= 0.5) active.add(entry.target);
+          else active.delete(entry.target);
+        }
+      },
+      { threshold: [0.5] }
+    );
+    const observeRows = () => {
+      document.querySelectorAll("tr[data-topic-id], .topic-list-item[data-topic-id]").forEach((row) => {
+        if (row.dataset.ldfSeenObs) return;
+        row.dataset.ldfSeenObs = "1";
+        io.observe(row);
+      });
+    };
+    observeRows();
+    const mo = new MutationObserver(observeRows);
+    if (document.body) mo.observe(document.body, { childList: true, subtree: true });
+    const timer = setInterval(() => {
+      if (document.visibilityState !== "visible") return;
+      const cfg = app().getConfig();
+      if (!cfg.masterEnabled || !seenRuntimeActive(cfg)) return;
+      const need = impressionMs();
+      for (const el of Array.from(active)) {
+        const row = el;
+        if (!row.isConnected) {
+          active.delete(el);
+          elapsed.delete(el);
+          io.unobserve(el);
+          continue;
+        }
+        const ms = (elapsed.get(el) || 0) + IMPRESSION_TICK_MS;
+        if (ms < need) {
+          elapsed.set(el, ms);
+          continue;
+        }
+        active.delete(el);
+        elapsed.delete(el);
+        io.unobserve(el);
+        const topic = getDomTopic(row);
+        if (!topic || recorded.has(topic.id)) continue;
+        recorded.add(topic.id);
+        markSeen(topic, "impression");
+      }
+    }, IMPRESSION_TICK_MS);
+    signal.addEventListener("abort", () => {
+      clearInterval(timer);
+      mo.disconnect();
+      io.disconnect();
+    });
   }
   function installInterestTracking() {
     const g = window;
@@ -2218,6 +2584,7 @@
     } else {
       startDwell();
     }
+    setupImpressions(signal);
   }
 
   // src/ui/onboarding.ts
@@ -2386,7 +2753,7 @@
 
   // src/share.ts
   var PREFIX = "LDF1";
-  var VERSION2 = 1;
+  var VERSION3 = 1;
   var MAX_CODE_LENGTH = 1e6;
   function checksum(text) {
     let hash = 2166136261;
@@ -2428,12 +2795,12 @@
     }
     if (!parsed || typeof parsed !== "object") return { ok: false, error: "分享码内容不是对象" };
     const raw = parsed;
-    if (raw.v !== VERSION2) return { ok: false, error: `不支持的分享码版本：${String(raw.v)}` };
+    if (raw.v !== VERSION3) return { ok: false, error: `不支持的分享码版本：${String(raw.v)}` };
     if (!raw.rules && !raw.lexicons && !raw.interest) return { ok: false, error: "分享码没有任何可导入的内容" };
     return {
       ok: true,
       payload: {
-        v: VERSION2,
+        v: VERSION3,
         rules: Array.isArray(raw.rules) ? raw.rules : void 0,
         lexicons: raw.lexicons && typeof raw.lexicons === "object" ? raw.lexicons : void 0,
         interest: raw.interest && typeof raw.interest === "object" ? { categories: raw.interest.categories || {}, tags: raw.interest.tags || {} } : void 0
@@ -2482,7 +2849,7 @@
   }
   function renderTabs(activeTab) {
     const t = (key, label) => '<button type="button" role="tab" aria-selected="' + (activeTab === key ? "true" : "false") + '" class="ldf-tab' + (activeTab === key ? " ldf-on" : "") + '" data-tab="' + key + '">' + label + "</button>";
-    return `<div class="ldf-tabs" role="tablist">${t("rules", "规则")}${t("lexicons", "词库")}${t("interest", "兴趣")}${t("data", "数据")}</div>`;
+    return `<div class="ldf-tabs" role="tablist">${t("rules", "规则")}${t("lexicons", "词库")}${t("seen", "已读")}${t("interest", "兴趣")}${t("data", "数据")}</div>`;
   }
   function renderRulesTab() {
     const cfg = getConfig();
@@ -2512,6 +2879,18 @@
     const remain = Math.max(0, 3 - profile.events);
     const mode = (value, label) => '<label><input type="radio" name="ldf-interest-mode" value="' + value + '"' + (profile.mode === value ? " checked" : "") + "><span>" + label + "</span></label>";
     return '<div class="ldf-field"><label>兴趣模式</label><div class="ldf-seg">' + mode("off", "关闭") + mode("highlight", "标记推荐") + mode("sort", "推荐优先") + '</div><div class="ldf-hint">' + (profile.mode === "off" ? "已关闭：不再记录新行为，已有画像保留。" : ready ? "已生效：列表中的高兴趣主题会显示「为你推荐」，悬停徽标可看原因。" : `学习中：再记录 ${remain} 次行为后开始标记推荐。打开主题、停留、点赞、收藏或点击「感兴趣/少看」都会计入。`) + '</div></div><div class="ldf-interest-stats"><div class="ldf-interest-stat"><b>' + profile.events + '</b><span>次本地行为</span></div><div class="ldf-interest-stat"><b>' + Object.keys(profile.rated).length + '</b><span>条手动反馈</span></div><div class="ldf-interest-stat"><b>' + (ready ? "已生效" : "学习中") + "</b><span>" + (ready ? "会参与列表标记" : "需要至少 3 次行为") + '</span></div></div><div class="ldf-interest-cols"><div class="ldf-interest-col"><b>常看</b>' + affinityChips(top.positive, "还没有明显偏好，点几条「感兴趣」试试。") + '</div><div class="ldf-interest-col"><b>少看</b>' + affinityChips(top.negative, "还没有负向偏好。") + '</div></div><div class="ldf-field"><div class="ldf-hint">评分由板块/标签偏好、标题信号与热度组成；兴趣模式只影响标记与排序，不会直接隐藏主题。所有数据只写在本机，不上传，也不包含帖子正文。</div><div class="ldf-inline" style="margin-top:8px"><button type="button" class="ldf-btn" data-act="interest-reset">清空学习记录</button><span class="ldf-hint">规则、词库和豁免不受影响。</span></div></div>';
+  }
+  function renderSeenTab() {
+    const profile = loadSeenProfile();
+    const stats = seenStats(profile);
+    const mode = (value, label) => '<label><input type="radio" name="ldf-seen-mode" value="' + value + '"' + (profile.mode === value ? " checked" : "") + "><span>" + label + "</span></label>";
+    const options = [3, 6, 10, 15, 30];
+    if (!options.includes(profile.impressionSeconds)) options.push(profile.impressionSeconds);
+    options.sort((a, b) => a - b);
+    const modeHint = profile.mode === "off" ? "已关闭：不再记录新的刷过行为，已有记录保留。" : profile.mode === "badge" ? "只显示「刷过 / 新回复」标记，不折叠任何主题。" : "刷过的主题收进列表顶部状态条；点「展开刷过」可随时查看，不会被删除。";
+    return '<div class="ldf-field"><label>刷过降噪</label><div class="ldf-seg">' + mode("off", "关闭") + mode("badge", "仅标记") + mode("fold", "底部折叠") + '</div><div class="ldf-hint">' + modeHint + '</div></div><div class="ldf-field"><label for="ldf-seen-seconds">“刷过”的可见时长</label><select class="ldf-select" id="ldf-seen-seconds">' + options.map(
+      (sec) => '<option value="' + sec + '"' + (sec === profile.impressionSeconds ? " selected" : "") + ">" + sec + " 秒</option>"
+    ).join("") + '</select><div class="ldf-hint">主题在列表里累计可见达到这个时长才算刷过；只在页面可见时计时，没滚到的主题不会被误判。</div></div><div class="ldf-interest-stats"><div class="ldf-interest-stat"><b>' + stats.recorded + '</b><span>条刷过记录</span></div><div class="ldf-interest-stat"><b>' + stats.followed + '</b><span>条关注主题</span></div><div class="ldf-interest-stat"><b>' + (profile.mode === "fold" ? "折叠" : profile.mode === "badge" ? "仅标记" : "关闭") + '</b><span>当前模式</span></div></div><div class="ldf-field"><div class="ldf-hint">「关注」指反复打开、点赞、收藏或手动标过「感兴趣」的主题；它们有新回复时会留在原位并显示数量。所有记录只写在本机，不上传，也不包含帖子正文。</div><div class="ldf-inline" style="margin-top:8px"><button type="button" class="ldf-btn" data-act="seen-reset">清空刷过记录</button><span class="ldf-hint">不影响规则、词库与兴趣偏好。</span></div></div>';
   }
   function renderDataTab() {
     const cfg = getConfig();
@@ -2643,7 +3022,7 @@
     const inEditor = editing !== null;
     const hint = captureFocusHint();
     const scrollTop = modal2.querySelector(".ldf-modal-body")?.scrollTop ?? 0;
-    modal2.innerHTML = '<div class="ldf-modal-box" role="dialog" aria-modal="true" aria-label="LinuxDo 智能降噪设置">' + renderHeader(inEditor, isNewRule) + (inEditor ? "" : renderTabs(tab)) + '<div class="ldf-modal-body">' + (inEditor ? renderEditor(editing, isNewRule) : tab === "rules" ? renderRulesTab() : tab === "lexicons" ? renderLexiconsTab() : tab === "interest" ? renderInterestTab() : renderDataTab()) + "</div>" + renderFooter(inEditor) + "</div>";
+    modal2.innerHTML = '<div class="ldf-modal-box" role="dialog" aria-modal="true" aria-label="LinuxDo 智能降噪设置">' + renderHeader(inEditor, isNewRule) + (inEditor ? "" : renderTabs(tab)) + '<div class="ldf-modal-body">' + (inEditor ? renderEditor(editing, isNewRule) : tab === "rules" ? renderRulesTab() : tab === "lexicons" ? renderLexiconsTab() : tab === "seen" ? renderSeenTab() : tab === "interest" ? renderInterestTab() : renderDataTab()) + "</div>" + renderFooter(inEditor) + "</div>";
     bindBox(inEditor);
     const body = modal2.querySelector(".ldf-modal-body");
     if (body) body.scrollTop = scrollTop;
@@ -2689,6 +3068,7 @@
     }
     if (tab === "rules") bindRulesTab();
     else if (tab === "lexicons") bindLexiconsTab();
+    else if (tab === "seen") bindSeenTab();
     else if (tab === "interest") bindInterestTab();
     else bindDataTab();
   }
@@ -2912,6 +3292,33 @@
       toast("词库已恢复默认");
     });
   }
+  function bindSeenTab() {
+    const box = modal2;
+    box.querySelectorAll('input[name="ldf-seen-mode"]').forEach((radio) => {
+      radio.addEventListener("change", () => {
+        if (!radio.checked) return;
+        setSeenMode(radio.value);
+        renderBox();
+        window.dispatchEvent(new Event("ldf:refresh"));
+        toast(
+          radio.value === "off" ? "已关闭刷过降噪，已有记录保留" : radio.value === "badge" ? "已切换为仅标记，不再折叠主题" : "已开启底部折叠，刷过的主题会收进状态条"
+        );
+      });
+    });
+    box.querySelector("#ldf-seen-seconds")?.addEventListener("change", (e) => {
+      const sec = parseInt(e.target.value, 10);
+      if (!Number.isFinite(sec)) return;
+      setImpressionSeconds(sec);
+      toast(`已把「刷过」判定调整为可见 ${sec} 秒`);
+    });
+    box.querySelector('[data-act="seen-reset"]')?.addEventListener("click", () => {
+      if (!confirm("清空本地刷过记录？规则、词库和兴趣偏好不受影响。")) return;
+      resetSeenHistory();
+      renderBox();
+      window.dispatchEvent(new Event("ldf:refresh"));
+      toast("刷过记录已清空");
+    });
+  }
   function bindInterestTab() {
     const box = modal2;
     box.querySelectorAll('input[name="ldf-interest-mode"]').forEach((radio) => {
@@ -3071,6 +3478,9 @@
 .ldf-bucket-main b { color: var(--ldf-fg); }
 .ldf-bucket-actions { display: flex; gap: 6px; margin-left: auto; }
 .ldf-bucket-btn { font-size: 12.5px; padding: 3px 9px; }
+tr.ldf-folded, .topic-list-item.ldf-folded { display: none !important; }
+html.ldf-seen-open tr.ldf-folded { display: table-row !important; }
+html.ldf-seen-open .topic-list-item.ldf-folded { display: block !important; }
 .ldf-profiles { margin-bottom: 14px; }
 .ldf-profiles-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; font-size: 13px; }
 .ldf-profile-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px; }
@@ -3082,6 +3492,8 @@
 .ldf-interest-wrap { display: inline-flex; align-items: center; gap: 5px; margin-left: 7px; vertical-align: middle; }
 .ldf-interest-badge { display: inline-flex; align-items: center; white-space: nowrap; font-size: 11px; line-height: 18px; padding: 0 7px; border-radius: 999px; color: var(--ldf-accent); background: var(--ldf-accent-soft); border: 1px solid color-mix(in srgb, var(--ldf-accent) 30%, transparent); cursor: help; }
 .ldf-interest-badge.ldf-interest-cold { color: var(--ldf-muted); background: var(--ldf-chip); border-color: var(--ldf-border); }
+.ldf-seen-chip { display: inline-flex; align-items: center; white-space: nowrap; font-size: 11px; line-height: 18px; padding: 0 7px; border-radius: 999px; color: var(--ldf-muted); background: var(--ldf-chip); border: 1px solid var(--ldf-border); cursor: help; }
+.ldf-seen-chip.ldf-seen-new { color: var(--ldf-accent); background: var(--ldf-accent-soft); border-color: color-mix(in srgb, var(--ldf-accent) 30%, transparent); }
 .ldf-interest-actions { display: inline-flex; gap: 3px; opacity: 0; transition: opacity .12s; }
 tr:hover .ldf-interest-actions, .ldf-interest-actions:focus-within { opacity: 1; }
 .ldf-interest-btn { font: inherit; font-size: 11px; line-height: 18px; padding: 0 6px; color: var(--ldf-muted); background: var(--ldf-bg); border: 1px solid var(--ldf-border); border-radius: 999px; cursor: pointer; transition: color .12s, border-color .12s, background-color .12s; }
@@ -3141,7 +3553,7 @@ tr:hover .ldf-interest-actions, .ldf-interest-actions:focus-within { opacity: 1;
 .ldf-modal-sub { font-size: 12px; color: var(--ldf-muted); margin-top: 2px; }
 .ldf-modal-close { border: 0; background: transparent; color: var(--ldf-muted); font-size: 20px; cursor: pointer; line-height: 1; }
 .ldf-modal-close:hover { color: var(--ldf-fg); }
-.ldf-tabs { display: flex; gap: 4px; padding: 0 18px; border-bottom: 1px solid var(--ldf-border); }
+.ldf-tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 18px; border-bottom: 1px solid var(--ldf-border); }
 .ldf-tab { border: 0; background: transparent; color: var(--ldf-muted); font: inherit; font-size: 13.5px; padding: 10px 10px 8px; cursor: pointer; border-bottom: 2px solid transparent; margin-bottom: -1px; transition: color .12s; }
 .ldf-tab:hover { color: var(--ldf-fg); }
 .ldf-tab.ldf-on { color: var(--ldf-accent); border-bottom-color: var(--ldf-accent); font-weight: 600; }
@@ -3490,7 +3902,7 @@ tr.ldf-would-filter:hover { opacity: .82; }
     const onReady = () => {
       syncCurrentPage();
       ensureTopbar();
-      if (getConfig().debug) console.log("%c[LD-SF]", "color:#3aa", `启动完成 v${"0.3.0"}`);
+      if (getConfig().debug) console.log("%c[LD-SF]", "color:#3aa", `启动完成 v${"0.4.0"}`);
     };
     if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", onReady, { once: true });
     else onReady();

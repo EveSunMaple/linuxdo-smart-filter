@@ -1,10 +1,14 @@
+import { app } from '../context';
 import { recordInterest } from '../interest';
+import { isFilterablePage, pageContext } from '../page';
+import { impressionMs, markSeen, seenRuntimeActive } from '../seen';
 import { getDomTopic, getTopicFromDocument, topicIdFromHref } from '../topic-dom';
 import type { Topic } from '../types';
 import { toast } from './common';
 
 const PENDING_KEY = 'ldf_pending_topic';
 const DWELL_MIN_MS = 5000;
+const IMPRESSION_TICK_MS = 500;
 
 interface InterestGlobal {
   __ldfInterestAbort?: AbortController;
@@ -73,7 +77,10 @@ function handleReaction(target: Element): boolean {
   if (like) {
     if (!pressed(like)) {
       const topic = getTopicFromDocument();
-      if (topic) recordInterest(topic, 'like');
+      if (topic) {
+        recordInterest(topic, 'like');
+        markSeen(topic, 'like');
+      }
     }
     return true;
   }
@@ -81,7 +88,10 @@ function handleReaction(target: Element): boolean {
   if (bookmark) {
     if (!pressed(bookmark)) {
       const topic = getTopicFromDocument();
-      if (topic) recordInterest(topic, 'bookmark');
+      if (topic) {
+        recordInterest(topic, 'bookmark');
+        markSeen(topic, 'bookmark');
+      }
     }
     return true;
   }
@@ -99,6 +109,7 @@ function handleTopicOpen(target: Element): void {
   if (!topic || topic.id !== id) return;
   savePending(topic);
   recordInterest(topic, 'open');
+  markSeen(topic, 'open');
 }
 
 function setupDwell(signal: AbortSignal): void {
@@ -121,6 +132,7 @@ function setupDwell(signal: AbortSignal): void {
     pause();
     if (activeMs < DWELL_MIN_MS) return;
     recordInterest(topic, 'dwell', { seconds: activeMs / 1000 });
+    markSeen(topic, 'dwell');
     recorded = true;
   };
   document.addEventListener(
@@ -136,6 +148,71 @@ function setupDwell(signal: AbortSignal): void {
     { signal },
   );
   window.addEventListener('pagehide', flush, { signal });
+}
+
+/** 列表曝光：主题在视口内累计可见达到设定时长后才算“刷过”。 */
+function setupImpressions(signal: AbortSignal): void {
+  if (!isFilterablePage(pageContext(location.href))) return;
+  if (typeof IntersectionObserver !== 'function') return;
+
+  const active = new Set<Element>();
+  const elapsed = new Map<Element, number>();
+  const recorded = new Set<number>();
+  const io = new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries) {
+        if (entry.isIntersecting && entry.intersectionRatio >= 0.5) active.add(entry.target);
+        else active.delete(entry.target);
+      }
+    },
+    { threshold: [0.5] },
+  );
+
+  const observeRows = (): void => {
+    document.querySelectorAll<HTMLElement>('tr[data-topic-id], .topic-list-item[data-topic-id]').forEach((row) => {
+      if (row.dataset.ldfSeenObs) return;
+      row.dataset.ldfSeenObs = '1';
+      io.observe(row);
+    });
+  };
+  observeRows();
+  const mo = new MutationObserver(observeRows);
+  if (document.body) mo.observe(document.body, { childList: true, subtree: true });
+
+  const timer = setInterval(() => {
+    if (document.visibilityState !== 'visible') return;
+    const cfg = app().getConfig();
+    if (!cfg.masterEnabled || !seenRuntimeActive(cfg)) return;
+    const need = impressionMs();
+
+    for (const el of Array.from(active)) {
+      const row = el as HTMLElement;
+      if (!row.isConnected) {
+        active.delete(el);
+        elapsed.delete(el);
+        io.unobserve(el);
+        continue;
+      }
+      const ms = (elapsed.get(el) || 0) + IMPRESSION_TICK_MS;
+      if (ms < need) {
+        elapsed.set(el, ms);
+        continue;
+      }
+      active.delete(el);
+      elapsed.delete(el);
+      io.unobserve(el);
+      const topic = getDomTopic(row);
+      if (!topic || recorded.has(topic.id)) continue;
+      recorded.add(topic.id);
+      markSeen(topic, 'impression');
+    }
+  }, IMPRESSION_TICK_MS);
+
+  signal.addEventListener('abort', () => {
+    clearInterval(timer);
+    mo.disconnect();
+    io.disconnect();
+  });
 }
 
 export function installInterestTracking(): void {
@@ -168,4 +245,5 @@ export function installInterestTracking(): void {
   } else {
     startDwell();
   }
+  setupImpressions(signal);
 }
