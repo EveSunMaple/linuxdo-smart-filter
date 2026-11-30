@@ -166,7 +166,7 @@ describe('刷过降噪列表与设置', () => {
     await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
   });
 
-  it('刷过的主题折叠，有新回复的关注主题留下并标记数量', async () => {
+  it('刷过的主题折叠，顶栏按钮与抽屉可以查看', async () => {
     await boot();
     await waitFor(() => expect(row(102).classList.contains('ldf-folded')).toBe(true));
     expect(row(103).classList.contains('ldf-folded')).toBe(true);
@@ -174,25 +174,51 @@ describe('刷过降噪列表与设置', () => {
     expect(row(104).classList.contains('ldf-folded')).toBe(false);
     expect(row(104).querySelector('.ldf-seen-chip')?.textContent).toBe('2 条新回复');
 
-    const bar = document.querySelector<HTMLElement>('#ldf-bucket-bar');
-    await waitFor(() => expect(bar?.textContent).toContain('已刷过'));
-    expect(bar?.textContent).toContain('2 条');
-    expect(bar?.textContent).toContain('其中 1 条有新回复');
+    const seenBtn = document.querySelector<HTMLButtonElement>('.ldf-seen-btn');
+    await waitFor(() => expect(seenBtn?.hidden).toBe(false));
+    expect(seenBtn?.querySelector('.ldf-seen-badge')?.textContent).toBe('3');
+    expect(seenBtn?.parentElement).toBe(document.querySelector('.ldf-count-btn')?.parentElement);
+    expect(seenBtn?.parentElement?.querySelector('.ldf-icon-btn')).toBeTruthy();
+
+    seenBtn?.click();
+    const drawer = document.querySelector<HTMLElement>('#ldf-drawer')!;
+    await waitFor(() => expect(drawer.querySelector('.ldf-drawer-seen-count')?.textContent).toBe('3'));
+    expect(drawer.textContent).toContain('普通主题乙');
+    expect(drawer.textContent).toContain('普通主题丙');
+    expect(drawer.textContent).toContain('普通主题丁');
+    expect(drawer.textContent).toContain('新回复 2');
   });
 
-  it('展开后折叠行恢复显示，再点收起', async () => {
-    await boot();
-    const bar = document.querySelector<HTMLElement>('#ldf-bucket-bar');
-    await waitFor(() => expect(bar?.querySelector('[data-act="seen"]')).toBeTruthy());
-    // 每次重绘都会换掉条内按钮，点击前重新取。
-    const toggle = (): HTMLButtonElement => bar!.querySelector<HTMLButtonElement>('[data-act="seen"]')!;
+  it('抽屉里的按钮可以展开 / 收起列表中的已刷主题', async () => {
+    const commands = await boot();
+    commands.查看已刷过主题();
+    const drawer = document.querySelector<HTMLElement>('#ldf-drawer')!;
+    await waitFor(() => expect(drawer.querySelector('[data-act="seen-toggle"]')).toBeTruthy());
+    // 每次重绘都会换掉抽屉内容，点击前重新取。
+    const toggle = (): HTMLButtonElement => drawer.querySelector<HTMLButtonElement>('[data-act="seen-toggle"]')!;
     expect(toggle().textContent).toContain('展开');
     toggle().click();
     expect(document.documentElement.classList.contains('ldf-seen-open')).toBe(true);
-    await waitFor(() => expect(toggle().textContent).toContain('收起'));
+    expect(toggle().textContent).toContain('收起');
     toggle().click();
     expect(document.documentElement.classList.contains('ldf-seen-open')).toBe(false);
-    await waitFor(() => expect(toggle().textContent).toContain('展开'));
+    expect(toggle().textContent).toContain('展开');
+  });
+
+  it('抽屉里可以把单条主题恢复显示', async () => {
+    const commands = await boot();
+    await waitFor(() => expect(row(102).classList.contains('ldf-folded')).toBe(true));
+    commands.查看已刷过主题();
+    const drawer = document.querySelector<HTMLElement>('#ldf-drawer')!;
+    const restore = drawer.querySelector<HTMLButtonElement>('.ldf-seen-restore[data-id="102"]');
+    expect(restore).toBeTruthy();
+    restore?.click();
+    const { loadSeenProfile } = await import('../src/seen');
+    expect(loadSeenProfile().topics['102']).toBeUndefined();
+    await waitFor(() => expect(row(102).classList.contains('ldf-folded')).toBe(false));
+    await waitFor(() => expect(drawer.querySelector('.ldf-drawer-seen-count')?.textContent).toBe('2'));
+    const seenBtn = document.querySelector<HTMLButtonElement>('.ldf-seen-btn');
+    await waitFor(() => expect(seenBtn?.querySelector('.ldf-seen-badge')?.textContent).toBe('2'));
   });
 
   it('预载列表把折叠主题排到最后，没刷过的和被关注的新回复留在前面', async () => {
@@ -230,7 +256,7 @@ describe('刷过降噪列表与设置', () => {
     off.dispatchEvent(new Event('change', { bubbles: true }));
     expect(loadSeenProfile().mode).toBe('off');
     await waitFor(() => expect(row(102).classList.contains('ldf-folded')).toBe(false));
-    await waitFor(() => expect(document.querySelector('#ldf-bucket-bar')).toBeNull());
+    await waitFor(() => expect(document.querySelector<HTMLButtonElement>('.ldf-seen-btn')?.hidden).toBe(true));
   });
 
   it('主题在视口内累计可见达到设定时长后记为刷过', async () => {

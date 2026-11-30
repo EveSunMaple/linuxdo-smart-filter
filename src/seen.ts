@@ -182,13 +182,25 @@ export function resetSeenHistory(): void {
   saveSeenProfile(p);
 }
 
+/** 从刷过记录里移除单条主题，让它重新出现在列表里。 */
+export function forgetSeen(id: number): boolean {
+  const p = loadSeenProfile();
+  const key = String(id);
+  if (!(key in p.topics)) return false;
+  delete p.topics[key];
+  p.updatedAt = Date.now();
+  recent.delete(id);
+  saveSeenProfile(p);
+  return true;
+}
+
 /** 关闭总开关或模式为 off 时不再记录/标记。 */
 export function seenRuntimeActive(cfg?: SeenRuntimeConfig): boolean {
   if (cfg && !cfg.masterEnabled) return false;
   return loadSeenProfile().mode !== 'off';
 }
 
-/** 只有「底部折叠」且不在预览模式时才隐藏行。 */
+/** 只有「列表折叠」且不在预览模式时才隐藏行。 */
 export function seenFoldActive(cfg?: SeenRuntimeConfig): boolean {
   if (cfg && (!cfg.masterEnabled || cfg.filterMode === 'preview')) return false;
   return loadSeenProfile().mode === 'fold';

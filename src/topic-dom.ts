@@ -33,6 +33,22 @@ export function topicIdFromHref(href: string): number | null {
   return Number.isFinite(id) ? id : null;
 }
 
+/**
+ * 找到列表里的主题行。不同主题可能把 data-topic-id 放在 tr、卡片 div
+ * 或更外层容器上，这里取“包含标题链接的最外层 data-topic-id 元素”，
+ * 避免把标题链接自身（它也带 data-topic-id）误当成行。
+ */
+export function topicRows(): HTMLElement[] {
+  const out: HTMLElement[] = [];
+  document.querySelectorAll<HTMLElement>('[data-topic-id]').forEach((el) => {
+    if (el.matches('a, button, input, textarea, select')) return;
+    if (el.parentElement?.closest('[data-topic-id]')) return;
+    if (!el.querySelector('a.raw-topic-link, a.title, .topic-list-item-title, a[href*="/t/"]')) return;
+    out.push(el);
+  });
+  return out;
+}
+
 /** 从列表行提取主题；Discourse 普通表格与卡片主题共用这套选择器。 */
 export function getDomTopic(row: HTMLElement): Topic | null {
   const id = parseInt(row.getAttribute('data-topic-id') || '', 10);

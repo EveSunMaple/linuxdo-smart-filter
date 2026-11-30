@@ -1,5 +1,7 @@
 import type { CategoryMap } from './page';
 import type { Config, FilteredEntry } from './types';
+import type { DrawerTab } from './ui/drawer';
+import type { Tab } from './ui/settings-render';
 
 export interface AppContext {
   getConfig(): Config;
@@ -8,8 +10,8 @@ export interface AppContext {
   getCatMap(): CategoryMap | null;
   getFiltered(): FilteredEntry[];
   exemptTopic(id: number): void;
-  openDrawer(): void;
-  openSettings(): void;
+  openDrawer(tab?: DrawerTab): void;
+  openSettings(tab?: Tab): void;
   toast(msg: string): void;
   refreshCount(): void;
   ruleErrors(): Map<string, string>;

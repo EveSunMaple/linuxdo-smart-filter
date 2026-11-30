@@ -2,7 +2,7 @@ import { app } from '../context';
 import { recordInterest } from '../interest';
 import { isFilterablePage, pageContext } from '../page';
 import { impressionMs, markSeen, seenRuntimeActive } from '../seen';
-import { getDomTopic, getTopicFromDocument, topicIdFromHref } from '../topic-dom';
+import { getDomTopic, getTopicFromDocument, topicIdFromHref, topicRows } from '../topic-dom';
 import type { Topic } from '../types';
 import { toast } from './common';
 
@@ -169,11 +169,11 @@ function setupImpressions(signal: AbortSignal): void {
   );
 
   const observeRows = (): void => {
-    document.querySelectorAll<HTMLElement>('tr[data-topic-id], .topic-list-item[data-topic-id]').forEach((row) => {
-      if (row.dataset.ldfSeenObs) return;
+    for (const row of topicRows()) {
+      if (row.dataset.ldfSeenObs) continue;
       row.dataset.ldfSeenObs = '1';
       io.observe(row);
-    });
+    }
   };
   observeRows();
   const mo = new MutationObserver(observeRows);

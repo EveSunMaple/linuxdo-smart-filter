@@ -1,16 +1,21 @@
 import { app } from '../context';
-import { filteredCount, getCurrentPage, syncCurrentPage } from '../intercept';
+import { currentSeenEntries, filteredCount, getCurrentPage, syncCurrentPage } from '../intercept';
 import { isFilterablePage } from '../page';
+import { seenRuntimeActive } from '../seen';
 
 const GEAR_SVG =
   '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>';
 const FILTER_SVG =
   '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 3H2l8 9.46V19l4 2v-8.54L22 3z"/></svg>';
+const SEEN_SVG =
+  '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>';
 
 let group: HTMLDivElement | null = null;
 let mountEl: HTMLElement | null = null;
 let countBtn: HTMLButtonElement | null = null;
 let countBadge: HTMLSpanElement | null = null;
+let seenBtn: HTMLButtonElement | null = null;
+let seenBadge: HTMLSpanElement | null = null;
 let floating = false;
 let overflowFloating = false;
 let overflowViewportWidth = 0;
@@ -55,12 +60,24 @@ function buildGroup(): void {
   countBadge = countBtn.querySelector<HTMLSpanElement>('.ldf-count-badge');
   countBtn.addEventListener('click', () => {
     const page = getCurrentPage();
-    if (isFilterablePage(page)) app().openDrawer();
+    if (isFilterablePage(page)) app().openDrawer('filtered');
     else app().openSettings();
+  });
+
+  seenBtn = document.createElement('button');
+  seenBtn.type = 'button';
+  seenBtn.className = 'ldf-icon-btn ldf-seen-btn';
+  seenBtn.setAttribute('aria-live', 'polite');
+  seenBtn.innerHTML = `${SEEN_SVG}<span class="ldf-seen-badge" aria-hidden="true"></span>`;
+  seenBadge = seenBtn.querySelector<HTMLSpanElement>('.ldf-seen-badge');
+  seenBtn.addEventListener('click', () => {
+    if (isFilterablePage(getCurrentPage())) app().openDrawer('seen');
+    else app().openSettings('seen');
   });
 
   group.appendChild(gear);
   group.appendChild(countBtn);
+  group.appendChild(seenBtn);
 }
 
 function debugLog(...args: unknown[]): void {
@@ -181,6 +198,22 @@ export function updateCount(): void {
   countBtn.classList.toggle('ldf-count-empty', n === 0);
   countBtn.title = filterable ? `查看本页被过滤的 ${n} 个主题` : '打开降噪设置';
   countBtn.setAttribute('aria-label', filterable ? `查看本页被过滤的 ${n} 个主题` : '打开降噪设置');
+
+  const seen = filterable ? currentSeenEntries() : [];
+  let seenActive = false;
+  try {
+    seenActive = seenRuntimeActive(app().getConfig());
+  } catch {
+    seenActive = false;
+  }
+  if (seenBtn) {
+    const show = filterable && seenActive && seen.length > 0;
+    seenBtn.hidden = !show;
+    if (seenBadge) seenBadge.textContent = seen.length > 99 ? '99+' : String(seen.length);
+    const label = `查看本页刷过的 ${seen.length} 个主题`;
+    seenBtn.title = label;
+    seenBtn.setAttribute('aria-label', label);
+  }
   // 计数按钮显隐会改变整组宽度；SPA 切页、窗口缩放后都要重新确认有没有越界。
   scheduleOverflowCheck();
 }
@@ -206,6 +239,7 @@ function observeContainer(container: HTMLElement | null): void {
 
 export function installTopbarListeners(): void {
   window.addEventListener('ldf:refresh', updateCount);
+  window.addEventListener('ldf:seen', updateCount);
   window.addEventListener('ldf:page', () => {
     updateCount();
     scheduleEnsure();

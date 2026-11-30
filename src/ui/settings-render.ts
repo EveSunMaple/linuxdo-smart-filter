@@ -252,12 +252,12 @@ export function renderSeenTab(): string {
       ? '已关闭：不再记录新的刷过行为，已有记录保留。'
       : profile.mode === 'badge'
         ? '只显示「刷过 / 新回复」标记，不折叠任何主题。'
-        : '刷过的主题收进列表顶部状态条；点「展开刷过」可随时查看，不会被删除。';
+        : '刷过的主题会从列表里收起；点顶栏的时钟按钮可随时查看、展开，不会被删除。';
   return (
     '<div class="ldf-field"><label>刷过降噪</label><div class="ldf-seg">' +
     mode('off', '关闭') +
     mode('badge', '仅标记') +
-    mode('fold', '底部折叠') +
+    mode('fold', '列表折叠') +
     '</div><div class="ldf-hint">' +
     modeHint +
     '</div></div>' +

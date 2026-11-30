@@ -50,7 +50,7 @@ async function load(opts: { seen?: TestProfile; interest?: Record<string, unknow
 }
 
 describe('刷过降噪', () => {
-  it('默认底部折叠，可见 6 秒才算刷过', async () => {
+  it('默认列表折叠，可见 6 秒才算刷过', async () => {
     const env = installGmStubs({ interestMode: 'off' });
     delete env.store[KEY];
     vi.resetModules();

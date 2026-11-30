@@ -2,7 +2,7 @@
 // @name         LinuxDo Smart Filter
 // @name:zh-CN   LinuxDo 智能降噪过滤器
 // @namespace    https://github.com/EveSunMaple
-// @version      0.4.0
+// @version      0.4.1
 // @description  Filter low-value topics on linux.do by category/tags/title triage, with whitelist protection for quality posts
 // @description:zh-CN  按板块/标签/标题内容分诊过滤 linux.do 低信息量主题，优质帖保护高亮，支持预设与自定义规则
 // @author       EveSunMaple
@@ -800,6 +800,16 @@
     recent.clear();
     saveSeenProfile(p);
   }
+  function forgetSeen(id) {
+    const p = loadSeenProfile();
+    const key = String(id);
+    if (!(key in p.topics)) return false;
+    delete p.topics[key];
+    p.updatedAt = Date.now();
+    recent.delete(id);
+    saveSeenProfile(p);
+    return true;
+  }
   function seenRuntimeActive(cfg) {
     if (cfg && !cfg.masterEnabled) return false;
     return loadSeenProfile().mode !== "off";
@@ -897,6 +907,16 @@
     if (!m) return null;
     const id = parseInt(m[1], 10);
     return Number.isFinite(id) ? id : null;
+  }
+  function topicRows() {
+    const out = [];
+    document.querySelectorAll("[data-topic-id]").forEach((el) => {
+      if (el.matches("a, button, input, textarea, select")) return;
+      if (el.parentElement?.closest("[data-topic-id]")) return;
+      if (!el.querySelector('a.raw-topic-link, a.title, .topic-list-item-title, a[href*="/t/"]')) return;
+      out.push(el);
+    });
+    return out;
   }
   function getDomTopic(row) {
     const id = parseInt(row.getAttribute("data-topic-id") || "", 10);
@@ -1055,6 +1075,8 @@
   var buckets = /* @__PURE__ */ new Map();
   var pageHighlights = /* @__PURE__ */ new Map();
   var topicCache = /* @__PURE__ */ new Map();
+  var seenPage = /* @__PURE__ */ new Map();
+  var seenSig = "";
   var currentPage = pageContext(location.href);
   var host = null;
   var nativeFetch = null;
@@ -1105,6 +1127,30 @@
   function filteredCount() {
     return buckets.get(currentPage.key)?.map.size ?? 0;
   }
+  function currentSeenEntries() {
+    const m = seenPage.get(currentPage.key);
+    return m ? Array.from(m.values()) : [];
+  }
+  function forgetSeenTopic(id) {
+    forgetSeen(id);
+    seenPage.get(currentPage.key)?.delete(id);
+    seenSig = "";
+    window.dispatchEvent(new Event("ldf:seen"));
+    scheduleDomPass();
+  }
+  function commitSeenPage(key, next) {
+    const sig = `${key}|` + Array.from(next.values()).map((e) => `${e.topic.id}:${e.state.kind}:${e.state.newReplies}:${e.state.fold}`).join(",");
+    const isCurrent = key === currentPage.key;
+    if (isCurrent && sig === seenSig) return;
+    if (!seenPage.has(key) && seenPage.size >= 50) {
+      const first = seenPage.keys().next().value;
+      if (typeof first === "string") seenPage.delete(first);
+    }
+    seenPage.set(key, next);
+    if (!isCurrent) return;
+    seenSig = sig;
+    window.dispatchEvent(new Event("ldf:seen"));
+  }
   function getCurrentPage() {
     return currentPage;
   }
@@ -1113,8 +1159,9 @@
     return pageHasActiveRule(host.getState(), pg) || interestSortActive(cfg) || seenFoldActive(cfg);
   }
   function syncCurrentPage() {
-    currentPage = pageContext(location.href);
-    clearSeenJustNow();
+    const next = pageContext(location.href);
+    if (next.key !== currentPage.key) clearSeenJustNow();
+    currentPage = next;
   }
   function processTopicList(pg, obj) {
     if (!host) return null;
@@ -1163,6 +1210,16 @@
         else keep.push(topic);
       }
       body.splice(0, body.length, ...keep);
+    }
+    if (seenRuntimeActive(cfg)) {
+      const prev = seenPage.get(pg.key);
+      const next = prev ? new Map(prev) : /* @__PURE__ */ new Map();
+      for (const topic of [...body, ...folded]) {
+        if (!topic || typeof topic.id !== "number") continue;
+        const st = seenStateFor(topic);
+        if (st.kind !== "new") next.set(topic.id, { topic, state: st });
+      }
+      commitSeenPage(pg.key, next);
     }
     highlights.sort((a, b) => a.rank - b.rank);
     if (highlights.length) {
@@ -1232,6 +1289,7 @@
     const ctx = createDecideCtx(cfg.lexicons, cfg.exemptions);
     const map = host.getCatMap();
     let bucketChanged = false;
+    const nextSeen = /* @__PURE__ */ new Map();
     const decorate = (row, topic, allowFold = true) => {
       if (!topic) {
         clearRowMarks(row);
@@ -1239,9 +1297,15 @@
       }
       decorateRow(row, topic, cfg, map, { allowFold });
     };
-    document.querySelectorAll("tr[data-topic-id], .topic-list-item[data-topic-id]").forEach((row) => {
+    const trackSeen = (topic) => {
+      if (!seenOn || !topic) return;
+      const st = seenStateFor(topic);
+      if (st.kind !== "new") nextSeen.set(topic.id, { topic, state: st });
+    };
+    const rows = topicRows();
+    for (const row of rows) {
       const id = parseInt(row.getAttribute("data-topic-id") || "", 10);
-      if (!Number.isFinite(id)) return;
+      if (!Number.isFinite(id)) continue;
       if (bucket?.map.has(id)) {
         const entry = bucket.map.get(id);
         if (preview) {
@@ -1251,12 +1315,12 @@
           hideRow(row);
           clearRowMarks(row);
         }
-        return;
+        continue;
       }
       if (hlMap?.has(id)) {
         paintRow(row, hlMap.get(id));
         decorate(row, topicForRow(row, id), false);
-        return;
+        continue;
       }
       const known = decided.get(id);
       if (known) {
@@ -1272,18 +1336,21 @@
           paintRow(row, known.color || "#1ca551");
           decorate(row, topicForRow(row, id), false);
         } else {
-          decorate(row, topicForRow(row, id));
+          const topic2 = topicForRow(row, id);
+          decorate(row, topic2);
+          trackSeen(topic2);
         }
-        return;
+        continue;
       }
       const topic = topicForRow(row, id);
       if (!topic) {
         clearRowMarks(row);
-        return;
+        continue;
       }
       if (!hasRules) {
         decorate(row, topic);
-        return;
+        trackSeen(topic);
+        continue;
       }
       const d = decide(topic, state, currentPage, ctx);
       if (d.kind === "filter") {
@@ -1311,8 +1378,11 @@
       } else {
         decided.set(id, { kind: "keep" });
         decorate(row, topic);
+        trackSeen(topic);
       }
-    });
+    }
+    if (!seenOn) commitSeenPage(currentPage.key, /* @__PURE__ */ new Map());
+    else if (rows.length > 0) commitSeenPage(currentPage.key, nextSeen);
     if (bucketChanged) host.onBucketChange();
   }
   function applyCategoryMap(map) {
@@ -2145,28 +2215,6 @@
   var bar = null;
   var lastHtml = "";
   var raf = 0;
-  var SEEN_OPEN_KEY = "ldf_seen_open";
-  function seenOpen() {
-    try {
-      return sessionStorage.getItem(SEEN_OPEN_KEY) === "1";
-    } catch {
-      return false;
-    }
-  }
-  function setSeenOpen(open) {
-    document.documentElement.classList.toggle("ldf-seen-open", open);
-    try {
-      if (open) sessionStorage.setItem(SEEN_OPEN_KEY, "1");
-      else sessionStorage.removeItem(SEEN_OPEN_KEY);
-    } catch {
-    }
-  }
-  function foldedCount() {
-    return document.querySelectorAll(".ldf-folded").length;
-  }
-  function foldedUpdatedCount() {
-    return document.querySelectorAll('.ldf-folded[data-ldf-seen-updated="1"]').length;
-  }
   function buildBar() {
     if (bar) return bar;
     const el = document.createElement("div");
@@ -2178,11 +2226,6 @@
       if (!btn) return;
       if (btn.dataset.act === "view") {
         app().openDrawer();
-        return;
-      }
-      if (btn.dataset.act === "seen") {
-        setSeenOpen(!seenOpen());
-        scheduleRender();
         return;
       }
       if (btn.dataset.act === "mode") {
@@ -2211,8 +2254,7 @@
     const cfg = app().getConfig();
     const page = getCurrentPage();
     const count = filteredCount();
-    const folded = foldedCount();
-    if (!cfg.masterEnabled || !isFilterablePage(page) || count < 1 && folded < 1) {
+    if (!cfg.masterEnabled || !isFilterablePage(page) || count < 1) {
       removeBar();
       return;
     }
@@ -2236,33 +2278,7 @@
       }
     }
     el.dataset.mode = preview ? "preview" : "active";
-    const open = seenOpen();
-    const parts = [];
-    if (count > 0) {
-      parts.push(
-        preview ? `预览：<b>${escHtml(count)}</b> 条主题开启降噪后会被隐藏，目前仅淡化显示` : `已过滤 <b>${escHtml(count)}</b> 条主题`
-      );
-    }
-    if (folded > 0) {
-      const updated = foldedUpdatedCount();
-      const note = updated > 0 ? `（其中 <b>${escHtml(updated)}</b> 条有新回复）` : "";
-      parts.push(`已刷过 <b>${escHtml(folded)}</b> 条${note}`);
-    }
-    const actions = [];
-    if (count > 0) {
-      actions.push('<button type="button" class="ldf-btn ldf-bucket-btn" data-act="view">查看原因</button>');
-    }
-    if (folded > 0) {
-      actions.push(
-        '<button type="button" class="ldf-btn ldf-bucket-btn" data-act="seen">' + (open ? "收起刷过" : "展开刷过") + "</button>"
-      );
-    }
-    if (count > 0) {
-      actions.push(
-        '<button type="button" class="ldf-btn' + (preview ? " ldf-primary" : "") + ' ldf-bucket-btn" data-act="mode">' + (preview ? "开启降噪" : "先显示") + "</button>"
-      );
-    }
-    const html = '<span class="ldf-bucket-main">' + parts.join(" · ") + '</span><span class="ldf-bucket-actions">' + actions.join("") + "</span>";
+    const html = preview ? '<span class="ldf-bucket-main">预览：<b>' + escHtml(count) + '</b> 条主题开启降噪后会被隐藏，目前仅淡化显示</span><span class="ldf-bucket-actions"><button type="button" class="ldf-btn ldf-bucket-btn" data-act="view">查看原因</button><button type="button" class="ldf-btn ldf-primary ldf-bucket-btn" data-act="mode">开启降噪</button></span>' : '<span class="ldf-bucket-main">已过滤 <b>' + escHtml(count) + '</b> 条主题</span><span class="ldf-bucket-actions"><button type="button" class="ldf-btn ldf-bucket-btn" data-act="view">查看原因</button><button type="button" class="ldf-btn ldf-bucket-btn" data-act="mode">先显示</button></span>';
     if (lastHtml !== html) {
       el.innerHTML = html;
       lastHtml = html;
@@ -2276,7 +2292,6 @@
     });
   }
   function installBucketBar() {
-    setSeenOpen(seenOpen());
     window.addEventListener("ldf:bucket", scheduleRender);
     window.addEventListener("ldf:page", scheduleRender);
     window.addEventListener("ldf:refresh", scheduleRender);
@@ -2290,18 +2305,53 @@
     scheduleRender();
   }
 
+  // src/ui/seen-view.ts
+  var SEEN_OPEN_KEY = "ldf_seen_open";
+  function seenOpen() {
+    try {
+      return sessionStorage.getItem(SEEN_OPEN_KEY) === "1";
+    } catch {
+      return false;
+    }
+  }
+  function setSeenOpen(open) {
+    document.documentElement.classList.toggle("ldf-seen-open", open);
+    try {
+      if (open) sessionStorage.setItem(SEEN_OPEN_KEY, "1");
+      else sessionStorage.removeItem(SEEN_OPEN_KEY);
+    } catch {
+    }
+  }
+  function toggleSeenOpen() {
+    const next = !seenOpen();
+    setSeenOpen(next);
+    return next;
+  }
+  function restoreSeenOpen() {
+    setSeenOpen(seenOpen());
+  }
+
   // src/ui/drawer.ts
   var drawer = null;
   var lastFocus = null;
+  var activeTab = "filtered";
   function build() {
     if (drawer) return drawer;
     const el = document.createElement("div");
     el.id = "ldf-drawer";
-    el.innerHTML = '<div class="ldf-drawer-overlay"></div><div class="ldf-drawer-panel" role="dialog" aria-modal="true" aria-label="已过滤主题"><div class="ldf-drawer-header"><span>已过滤 <b class="ldf-drawer-count">0</b></span><button class="ldf-drawer-close" type="button" aria-label="关闭">×</button></div><div class="ldf-drawer-body"></div></div>';
+    el.innerHTML = '<div class="ldf-drawer-overlay"></div><div class="ldf-drawer-panel" role="dialog" aria-modal="true" aria-label="主题列表"><div class="ldf-drawer-header"><div class="ldf-drawer-tabs" role="tablist"><button type="button" class="ldf-drawer-tab ldf-on" role="tab" aria-selected="true" data-dtab="filtered">已过滤 <b class="ldf-drawer-count">0</b></button><button type="button" class="ldf-drawer-tab" role="tab" aria-selected="false" data-dtab="seen">已刷过 <b class="ldf-drawer-seen-count">0</b></button></div><button class="ldf-drawer-close" type="button" aria-label="关闭">×</button></div><div class="ldf-drawer-body"></div></div>';
     document.body.appendChild(el);
     drawer = el;
     el.querySelector(".ldf-drawer-overlay")?.addEventListener("click", closeDrawer);
     el.querySelector(".ldf-drawer-close")?.addEventListener("click", closeDrawer);
+    el.querySelectorAll("[data-dtab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const next = btn.dataset.dtab === "seen" ? "seen" : "filtered";
+        if (next === activeTab) return;
+        activeTab = next;
+        render2();
+      });
+    });
     el.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
         closeDrawer();
@@ -2311,19 +2361,25 @@
     });
     return el;
   }
-  function render2() {
+  function syncTabs() {
     if (!drawer) return;
-    const entries = app().getFiltered();
+    const filtered = app().getFiltered().length;
+    const seen = currentSeenEntries().length;
+    const countEl = drawer.querySelector(".ldf-drawer-count");
+    const seenEl = drawer.querySelector(".ldf-drawer-seen-count");
+    if (countEl) countEl.textContent = String(filtered);
+    if (seenEl) seenEl.textContent = String(seen);
+    drawer.querySelectorAll("[data-dtab]").forEach((btn) => {
+      const on = btn.dataset.dtab === activeTab;
+      btn.classList.toggle("ldf-on", on);
+      btn.setAttribute("aria-selected", on ? "true" : "false");
+    });
+  }
+  function renderFiltered(entries) {
+    if (!entries.length) return '<div class="ldf-drawer-empty">当前页面暂无被过滤的主题。</div>';
     const map = app().getCatMap();
     const exemptedIds = app().getConfig().exemptions.topicIds;
-    drawer.querySelector(".ldf-drawer-count").textContent = String(entries.length);
-    const body = drawer.querySelector(".ldf-drawer-body");
-    const scrollTop = body.scrollTop;
-    if (!entries.length) {
-      body.innerHTML = '<div class="ldf-drawer-empty">当前页面暂无被过滤的主题。</div>';
-      return;
-    }
-    body.innerHTML = entries.map((e, i) => {
+    return entries.map((e, i) => {
       const t = e.topic;
       const cat = categoryNameOf(map, t.category_id);
       const catLink = categoryHref(map, t.category_id);
@@ -2333,6 +2389,39 @@
       const exempted = exemptedIds.includes(t.id);
       return '<div class="ldf-item" data-idx="' + i + '"><a class="ldf-item-title" target="_blank" rel="noopener" href="/t/topic/' + t.id + '/1">' + escHtml(t.title) + '</a><div class="ldf-item-meta"><a class="ldf-item-cat" href="' + escAttr(catLink) + '" target="_blank" rel="noopener">' + escHtml(cat) + "</a>" + tags + "<span>回复 " + replies + " · 浏览 " + views + '</span></div><div class="ldf-item-reason">命中「' + escHtml(e.ruleName) + "」" + (e.reason ? ` · ${escHtml(e.reason)}` : "") + '</div><div class="ldf-item-actions"><button type="button" class="ldf-btn ldf-exempt" data-id="' + t.id + '"' + (exempted ? " disabled" : "") + ">" + (exempted ? "已豁免" : "豁免此帖") + "</button></div></div>";
     }).join("");
+  }
+  function seenStateChip(e) {
+    if (e.state.kind === "updated") {
+      return `<span class="ldf-seen-chip ldf-seen-new">新回复 ${e.state.newReplies}</span>`;
+    }
+    return '<span class="ldf-seen-chip">已刷过</span>';
+  }
+  function renderSeen(entries) {
+    const profile = loadSeenProfile();
+    const foldMode = profile.mode === "fold";
+    const open = seenOpen();
+    const folded = entries.filter((e) => e.state.fold).length;
+    const toolbar = '<div class="ldf-seen-toolbar"><span class="ldf-hint">' + (foldMode ? `本页刷过 ${entries.length} 条，列表里收起 ${folded} 条` : "当前没有在列表里折叠刷过的主题") + '</span><span class="ldf-seen-toolbar-actions"><button type="button" class="ldf-btn" data-act="seen-toggle">' + (foldMode ? open ? "收起已刷主题" : "展开已刷主题" : "开启列表折叠") + '</button><button type="button" class="ldf-btn" data-act="seen-settings">更多设置</button></span></div>';
+    if (!entries.length) {
+      return toolbar + '<div class="ldf-drawer-empty">当前页面还没有刷过的主题。<br>在列表里停留一会儿，或打开主题后，它们会出现在这里。</div>';
+    }
+    const map = app().getCatMap();
+    return toolbar + entries.map((e) => {
+      const t = e.topic;
+      const cat = categoryNameOf(map, t.category_id);
+      const catLink = categoryHref(map, t.category_id);
+      const tags = (t.tags || []).map((x) => `<span class="ldf-item-badge">${escHtml(x.name)}</span>`).join(" ");
+      const replies = Math.max(0, (Number(t.posts_count) || 0) - 1);
+      const views = Number(t.views) || 0;
+      return '<div class="ldf-item ldf-seen-item" data-id="' + t.id + '"><a class="ldf-item-title" target="_blank" rel="noopener" href="/t/topic/' + t.id + '/1">' + escHtml(t.title) + '</a><div class="ldf-item-meta"><a class="ldf-item-cat" href="' + escAttr(catLink) + '" target="_blank" rel="noopener">' + escHtml(cat) + "</a>" + tags + "<span>回复 " + replies + " · 浏览 " + views + "</span>" + seenStateChip(e) + '</div><div class="ldf-item-actions"><button type="button" class="ldf-btn ldf-seen-restore" data-id="' + t.id + '" title="从刷过记录中移除，这条主题会重新出现在列表里">恢复显示</button></div></div>';
+    }).join("");
+  }
+  function render2() {
+    if (!drawer) return;
+    syncTabs();
+    const body = drawer.querySelector(".ldf-drawer-body");
+    const scrollTop = body.scrollTop;
+    body.innerHTML = activeTab === "seen" ? renderSeen(currentSeenEntries()) : renderFiltered(app().getFiltered());
     body.scrollTop = scrollTop;
     body.querySelectorAll(".ldf-exempt").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -2344,6 +2433,30 @@
         }
       });
     });
+    body.querySelectorAll(".ldf-seen-restore").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = parseInt(btn.dataset.id || "", 10);
+        if (!Number.isFinite(id)) return;
+        forgetSeenTopic(id);
+        toast("已恢复显示，这条主题会重新出现在列表里");
+        render2();
+      });
+    });
+    body.querySelector('[data-act="seen-toggle"]')?.addEventListener("click", () => {
+      if (loadSeenProfile().mode === "fold") {
+        const open = toggleSeenOpen();
+        toast(open ? "已展开刷过的主题" : "已收起刷过的主题");
+      } else {
+        setSeenMode("fold");
+        toast("已开启列表折叠");
+        window.dispatchEvent(new Event("ldf:refresh"));
+      }
+      render2();
+    });
+    body.querySelector('[data-act="seen-settings"]')?.addEventListener("click", () => {
+      closeDrawer();
+      app().openSettings("seen");
+    });
   }
   function refreshIfOpen() {
     if (drawer?.classList.contains("ldf-on")) render2();
@@ -2351,9 +2464,11 @@
   window.addEventListener("ldf:refresh", refreshIfOpen);
   window.addEventListener("ldf:bucket", refreshIfOpen);
   window.addEventListener("ldf:page", refreshIfOpen);
+  window.addEventListener("ldf:seen", refreshIfOpen);
   var savedOverflow = null;
-  function openDrawer() {
+  function openDrawer(tab2 = "filtered") {
     const el = build();
+    activeTab = tab2;
     render2();
     if (!el.classList.contains("ldf-on")) {
       lastFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -2514,11 +2629,11 @@
       { threshold: [0.5] }
     );
     const observeRows = () => {
-      document.querySelectorAll("tr[data-topic-id], .topic-list-item[data-topic-id]").forEach((row) => {
-        if (row.dataset.ldfSeenObs) return;
+      for (const row of topicRows()) {
+        if (row.dataset.ldfSeenObs) continue;
         row.dataset.ldfSeenObs = "1";
         io.observe(row);
-      });
+      }
     };
     observeRows();
     const mo = new MutationObserver(observeRows);
@@ -2847,8 +2962,8 @@
   function renderHeader(inEditor, isNewRule2) {
     return '<div class="ldf-modal-header"><div><div class="ldf-modal-title">' + (inEditor ? isNewRule2 ? "新建规则" : "编辑规则" : "LinuxDo 智能降噪过滤器") + '</div><div class="ldf-modal-sub">' + (inEditor ? "配置匹配条件与作用范围" : "按板块 / 标签 / 标题内容分诊，命中保护信号的帖子不会被过滤") + '</div></div><button type="button" class="ldf-modal-close" data-act="close" aria-label="关闭设置">✕</button></div>';
   }
-  function renderTabs(activeTab) {
-    const t = (key, label) => '<button type="button" role="tab" aria-selected="' + (activeTab === key ? "true" : "false") + '" class="ldf-tab' + (activeTab === key ? " ldf-on" : "") + '" data-tab="' + key + '">' + label + "</button>";
+  function renderTabs(activeTab2) {
+    const t = (key, label) => '<button type="button" role="tab" aria-selected="' + (activeTab2 === key ? "true" : "false") + '" class="ldf-tab' + (activeTab2 === key ? " ldf-on" : "") + '" data-tab="' + key + '">' + label + "</button>";
     return `<div class="ldf-tabs" role="tablist">${t("rules", "规则")}${t("lexicons", "词库")}${t("seen", "已读")}${t("interest", "兴趣")}${t("data", "数据")}</div>`;
   }
   function renderRulesTab() {
@@ -2887,8 +3002,8 @@
     const options = [3, 6, 10, 15, 30];
     if (!options.includes(profile.impressionSeconds)) options.push(profile.impressionSeconds);
     options.sort((a, b) => a - b);
-    const modeHint = profile.mode === "off" ? "已关闭：不再记录新的刷过行为，已有记录保留。" : profile.mode === "badge" ? "只显示「刷过 / 新回复」标记，不折叠任何主题。" : "刷过的主题收进列表顶部状态条；点「展开刷过」可随时查看，不会被删除。";
-    return '<div class="ldf-field"><label>刷过降噪</label><div class="ldf-seg">' + mode("off", "关闭") + mode("badge", "仅标记") + mode("fold", "底部折叠") + '</div><div class="ldf-hint">' + modeHint + '</div></div><div class="ldf-field"><label for="ldf-seen-seconds">“刷过”的可见时长</label><select class="ldf-select" id="ldf-seen-seconds">' + options.map(
+    const modeHint = profile.mode === "off" ? "已关闭：不再记录新的刷过行为，已有记录保留。" : profile.mode === "badge" ? "只显示「刷过 / 新回复」标记，不折叠任何主题。" : "刷过的主题会从列表里收起；点顶栏的时钟按钮可随时查看、展开，不会被删除。";
+    return '<div class="ldf-field"><label>刷过降噪</label><div class="ldf-seg">' + mode("off", "关闭") + mode("badge", "仅标记") + mode("fold", "列表折叠") + '</div><div class="ldf-hint">' + modeHint + '</div></div><div class="ldf-field"><label for="ldf-seen-seconds">“刷过”的可见时长</label><select class="ldf-select" id="ldf-seen-seconds">' + options.map(
       (sec) => '<option value="' + sec + '"' + (sec === profile.impressionSeconds ? " selected" : "") + ">" + sec + " 秒</option>"
     ).join("") + '</select><div class="ldf-hint">主题在列表里累计可见达到这个时长才算刷过；只在页面可见时计时，没滚到的主题不会被误判。</div></div><div class="ldf-interest-stats"><div class="ldf-interest-stat"><b>' + stats.recorded + '</b><span>条刷过记录</span></div><div class="ldf-interest-stat"><b>' + stats.followed + '</b><span>条关注主题</span></div><div class="ldf-interest-stat"><b>' + (profile.mode === "fold" ? "折叠" : profile.mode === "badge" ? "仅标记" : "关闭") + '</b><span>当前模式</span></div></div><div class="ldf-field"><div class="ldf-hint">「关注」指反复打开、点赞、收藏或手动标过「感兴趣」的主题；它们有新回复时会留在原位并显示数量。所有记录只写在本机，不上传，也不包含帖子正文。</div><div class="ldf-inline" style="margin-top:8px"><button type="button" class="ldf-btn" data-act="seen-reset">清空刷过记录</button><span class="ldf-hint">不影响规则、词库与兴趣偏好。</span></div></div>';
   }
@@ -2933,8 +3048,8 @@
       const row = active.closest(".ldf-rule-row");
       return row?.dataset.id ? { kind: "act", act, rowId: row.dataset.id } : { kind: "act", act };
     }
-    const activeTab = active.getAttribute("data-tab");
-    if (activeTab) return { kind: "tab", tab: activeTab };
+    const activeTab2 = active.getAttribute("data-tab");
+    if (activeTab2) return { kind: "tab", tab: activeTab2 };
     if (active instanceof HTMLInputElement && active.name) {
       return { kind: "input", name: active.name, value: active.value };
     }
@@ -3301,7 +3416,7 @@
         renderBox();
         window.dispatchEvent(new Event("ldf:refresh"));
         toast(
-          radio.value === "off" ? "已关闭刷过降噪，已有记录保留" : radio.value === "badge" ? "已切换为仅标记，不再折叠主题" : "已开启底部折叠，刷过的主题会收进状态条"
+          radio.value === "off" ? "已关闭刷过降噪，已有记录保留" : radio.value === "badge" ? "已切换为仅标记，不再折叠主题" : "已开启列表折叠，刷过的主题会从列表里收起"
         );
       });
     });
@@ -3469,8 +3584,9 @@
 .ldf-icon-btn, .ldf-count-btn { position: relative; width: 34px; height: 34px; display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; border: 0; border-radius: var(--ldf-radius); background: transparent; color: var(--ldf-header-muted); cursor: pointer; transition: background-color .12s, color .12s; }
 .ldf-icon-btn:hover, .ldf-count-btn:hover { background: var(--ldf-hover); color: var(--ldf-header-fg); }
 .ldf-count-btn[hidden] { display: none; }
-.ldf-count-badge { position: absolute; top: 1px; right: 0; min-width: 15px; height: 15px; padding: 0 3px; box-sizing: border-box; border-radius: 999px; background: var(--ldf-accent); color: #fff; font-size: 10px; font-weight: 700; line-height: 15px; text-align: center; pointer-events: none; }
+.ldf-count-badge, .ldf-seen-badge { position: absolute; top: 1px; right: 0; min-width: 15px; height: 15px; padding: 0 3px; box-sizing: border-box; border-radius: 999px; background: var(--ldf-accent); color: #fff; font-size: 10px; font-weight: 700; line-height: 15px; text-align: center; pointer-events: none; }
 .ldf-count-empty .ldf-count-badge { display: none; }
+.ldf-seen-btn[hidden] { display: none; }
 .ldf-floating .ldf-icon-btn, .ldf-floating .ldf-count-btn { color: var(--ldf-muted); }
 .ldf-floating .ldf-icon-btn:hover, .ldf-floating .ldf-count-btn:hover { color: var(--ldf-fg); }
 .ldf-bucket-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin: 0 0 10px; padding: 8px 12px; border: 1px solid var(--ldf-border); border-radius: var(--ldf-radius); background: var(--ldf-chip); color: var(--ldf-muted); font-size: 13px; }
@@ -3478,9 +3594,7 @@
 .ldf-bucket-main b { color: var(--ldf-fg); }
 .ldf-bucket-actions { display: flex; gap: 6px; margin-left: auto; }
 .ldf-bucket-btn { font-size: 12.5px; padding: 3px 9px; }
-tr.ldf-folded, .topic-list-item.ldf-folded { display: none !important; }
-html.ldf-seen-open tr.ldf-folded { display: table-row !important; }
-html.ldf-seen-open .topic-list-item.ldf-folded { display: block !important; }
+html:not(.ldf-seen-open) .ldf-folded { display: none !important; }
 .ldf-profiles { margin-bottom: 14px; }
 .ldf-profiles-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; font-size: 13px; }
 .ldf-profile-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px; }
@@ -3531,6 +3645,11 @@ tr:hover .ldf-interest-actions, .ldf-interest-actions:focus-within { opacity: 1;
 #ldf-drawer.ldf-on .ldf-drawer-panel { transform: none; opacity: 1; }
 .ldf-drawer-header { display: flex; align-items: center; justify-content: space-between; padding: 14px 16px; border-bottom: 1px solid var(--ldf-border); font-size: 15px; font-weight: 600; }
 .ldf-drawer-header b { color: var(--ldf-accent); }
+.ldf-drawer-tabs { display: flex; gap: 4px; }
+.ldf-drawer-tab { font: inherit; font-size: 14px; font-weight: 600; color: var(--ldf-muted); background: transparent; border: 0; border-bottom: 2px solid transparent; padding: 4px 6px; cursor: pointer; }
+.ldf-drawer-tab:hover { color: var(--ldf-fg); }
+.ldf-drawer-tab.ldf-on { color: var(--ldf-fg); border-bottom-color: var(--ldf-accent); }
+.ldf-drawer-tab b { margin-left: 2px; }
 .ldf-drawer-close { border: 0; background: transparent; color: var(--ldf-muted); font-size: 20px; cursor: pointer; line-height: 1; }
 .ldf-drawer-close:hover { color: var(--ldf-fg); }
 .ldf-drawer-body { flex: 1; overflow-y: auto; padding: 8px 0; }
@@ -3544,6 +3663,10 @@ tr:hover .ldf-interest-actions, .ldf-interest-actions:focus-within { opacity: 1;
 .ldf-item-reason { margin-top: 5px; font-size: 12px; color: var(--ldf-muted); background: var(--ldf-accent-soft); border-radius: var(--ldf-radius); padding: 4px 8px; display: inline-block; }
 .ldf-item-actions { margin-top: 6px; display: flex; gap: 8px; }
 .ldf-item-actions .ldf-btn { font-size: 12px; padding: 3px 8px; }
+.ldf-seen-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 10px 16px; border-bottom: 1px solid var(--ldf-border); }
+.ldf-seen-toolbar-actions { display: flex; gap: 6px; margin-left: auto; }
+.ldf-seen-toolbar .ldf-btn { font-size: 12px; padding: 3px 8px; }
+.ldf-seen-item .ldf-seen-chip { margin-left: auto; }
 .ldf-item-badge { font-size: 11px; border-radius: var(--ldf-radius); padding: 0 4px; background: var(--ldf-chip); color: var(--ldf-muted); border: 1px solid var(--ldf-border); }
 #ldf-modal { position: fixed; inset: 0; z-index: 99999; display: none; background: rgba(0, 0, 0, .5); align-items: flex-start; justify-content: center; padding: 36px 14px 14px; overflow-y: auto; accent-color: var(--ldf-accent); }
 #ldf-modal.ldf-open { display: flex; }
@@ -3623,7 +3746,7 @@ tr.ldf-highlight .title { color: inherit; }
 tr.ldf-would-filter { opacity: .55; box-shadow: inset 3px 0 0 color-mix(in srgb, var(--ldf-danger) 55%, transparent); transition: opacity .12s; }
 tr.ldf-would-filter:hover { opacity: .82; }
 .topic-list.--d-topic-cards tr.ldf-would-filter { box-shadow: inset 3px 0 0 color-mix(in srgb, var(--ldf-danger) 55%, transparent); }
-.ldf-btn:focus-visible, .ldf-icon-btn:focus-visible, .ldf-count-btn:focus-visible, .ldf-profile:focus-visible, .ldf-tab:focus-visible, .ldf-mini:focus-visible, .ldf-drawer-close:focus-visible, .ldf-modal-close:focus-visible, .ldf-switch input:focus-visible + .ldf-slider, .ldf-seg label:has(input:focus-visible), .ldf-interest-btn:focus-visible { outline: 2px solid var(--ldf-accent); outline-offset: 1px; }
+.ldf-btn:focus-visible, .ldf-icon-btn:focus-visible, .ldf-count-btn:focus-visible, .ldf-drawer-tab:focus-visible, .ldf-profile:focus-visible, .ldf-tab:focus-visible, .ldf-mini:focus-visible, .ldf-drawer-close:focus-visible, .ldf-modal-close:focus-visible, .ldf-switch input:focus-visible + .ldf-slider, .ldf-seg label:has(input:focus-visible), .ldf-interest-btn:focus-visible { outline: 2px solid var(--ldf-accent); outline-offset: 1px; }
 @media (prefers-reduced-motion: reduce) {
   .ldf-drawer-panel, .ldf-drawer-overlay, .ldf-toast, .ldf-btn, .ldf-icon-btn, .ldf-count-btn, .ldf-profile, .ldf-tab, .ldf-mini, .ldf-slider, .ldf-slider::after, .ldf-interest-actions, .ldf-interest-btn, #ldf-welcome, tr.ldf-would-filter { transition: none; }
 }
@@ -3637,10 +3760,13 @@ tr.ldf-would-filter:hover { opacity: .82; }
   // src/ui/topbar.ts
   var GEAR_SVG = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>';
   var FILTER_SVG = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 3H2l8 9.46V19l4 2v-8.54L22 3z"/></svg>';
+  var SEEN_SVG = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>';
   var group = null;
   var mountEl = null;
   var countBtn = null;
   var countBadge = null;
+  var seenBtn = null;
+  var seenBadge = null;
   var floating = false;
   var overflowFloating = false;
   var overflowViewportWidth = 0;
@@ -3681,11 +3807,22 @@ tr.ldf-would-filter:hover { opacity: .82; }
     countBadge = countBtn.querySelector(".ldf-count-badge");
     countBtn.addEventListener("click", () => {
       const page = getCurrentPage();
-      if (isFilterablePage(page)) app().openDrawer();
+      if (isFilterablePage(page)) app().openDrawer("filtered");
       else app().openSettings();
+    });
+    seenBtn = document.createElement("button");
+    seenBtn.type = "button";
+    seenBtn.className = "ldf-icon-btn ldf-seen-btn";
+    seenBtn.setAttribute("aria-live", "polite");
+    seenBtn.innerHTML = `${SEEN_SVG}<span class="ldf-seen-badge" aria-hidden="true"></span>`;
+    seenBadge = seenBtn.querySelector(".ldf-seen-badge");
+    seenBtn.addEventListener("click", () => {
+      if (isFilterablePage(getCurrentPage())) app().openDrawer("seen");
+      else app().openSettings("seen");
     });
     group.appendChild(gear);
     group.appendChild(countBtn);
+    group.appendChild(seenBtn);
   }
   function debugLog(...args) {
     try {
@@ -3791,6 +3928,21 @@ tr.ldf-would-filter:hover { opacity: .82; }
     countBtn.classList.toggle("ldf-count-empty", n === 0);
     countBtn.title = filterable ? `查看本页被过滤的 ${n} 个主题` : "打开降噪设置";
     countBtn.setAttribute("aria-label", filterable ? `查看本页被过滤的 ${n} 个主题` : "打开降噪设置");
+    const seen = filterable ? currentSeenEntries() : [];
+    let seenActive = false;
+    try {
+      seenActive = seenRuntimeActive(app().getConfig());
+    } catch {
+      seenActive = false;
+    }
+    if (seenBtn) {
+      const show = filterable && seenActive && seen.length > 0;
+      seenBtn.hidden = !show;
+      if (seenBadge) seenBadge.textContent = seen.length > 99 ? "99+" : String(seen.length);
+      const label = `查看本页刷过的 ${seen.length} 个主题`;
+      seenBtn.title = label;
+      seenBtn.setAttribute("aria-label", label);
+    }
     scheduleOverflowCheck();
   }
   var ensureRaf = 0;
@@ -3812,6 +3964,7 @@ tr.ldf-would-filter:hover { opacity: .82; }
   }
   function installTopbarListeners() {
     window.addEventListener("ldf:refresh", updateCount);
+    window.addEventListener("ldf:seen", updateCount);
     window.addEventListener("ldf:page", () => {
       updateCount();
       scheduleEnsure();
@@ -3847,6 +4000,7 @@ tr.ldf-would-filter:hover { opacity: .82; }
   }
   function boot() {
     injectStyles(CSS);
+    restoreSeenOpen();
     loadConfig();
     recompile();
     const appImpl = {
@@ -3902,14 +4056,15 @@ tr.ldf-would-filter:hover { opacity: .82; }
     const onReady = () => {
       syncCurrentPage();
       ensureTopbar();
-      if (getConfig().debug) console.log("%c[LD-SF]", "color:#3aa", `启动完成 v${"0.4.0"}`);
+      if (getConfig().debug) console.log("%c[LD-SF]", "color:#3aa", `启动完成 v${"0.4.1"}`);
     };
     if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", onReady, { once: true });
     else onReady();
     try {
       GM_registerMenuCommand("打开 LinuxDo 智能降噪设置", () => openSettings());
       GM_registerMenuCommand("查看本地兴趣画像", () => openSettings("interest"));
-      GM_registerMenuCommand("查看已过滤列表", openDrawer);
+      GM_registerMenuCommand("查看已过滤列表", () => openDrawer("filtered"));
+      GM_registerMenuCommand("查看已刷过主题", () => openDrawer("seen"));
       GM_registerMenuCommand("暂停 / 启用降噪", () => {
         const cfg = getConfig();
         cfg.masterEnabled = !cfg.masterEnabled;

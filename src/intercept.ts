@@ -2,8 +2,8 @@ import type { CompiledState } from './engine';
 import { createDecideCtx, decide, pageHasActiveRule } from './engine';
 import { interestRuntimeActive, interestSortActive, loadInterestProfile, scoreTopic } from './interest';
 import { buildCategoryMap, type CategoryMap, isFilterablePage, pageContext } from './page';
-import { clearSeenJustNow, seenFoldActive, seenRuntimeActive, seenStateFor } from './seen';
-import { getDomTopic } from './topic-dom';
+import { clearSeenJustNow, forgetSeen, type SeenState, seenFoldActive, seenRuntimeActive, seenStateFor } from './seen';
+import { getDomTopic, topicRows } from './topic-dom';
 import type { Config, FilteredEntry, PageInfo, Topic } from './types';
 import { clearRowMarks, decorateRow } from './ui/interest-row';
 
@@ -30,6 +30,13 @@ const buckets = new Map<string, Bucket>();
 const pageHighlights = new Map<string, Map<number, string>>();
 /** 拦截到的主题数据（含预载里的准确回复数），供 DOM 兜底判定复用。 */
 const topicCache = new Map<number, Topic>();
+/** 当前列表里被刷过、且未命中过滤 / 保护高亮的主题，供抽屉展示。 */
+export interface SeenPageEntry {
+  topic: Topic;
+  state: SeenState;
+}
+const seenPage = new Map<string, Map<number, SeenPageEntry>>();
+let seenSig = '';
 let currentPage: PageInfo = pageContext(location.href);
 let host: Host | null = null;
 let nativeFetch: typeof fetch | null = null;
@@ -87,6 +94,42 @@ export function filteredCount(): number {
   return buckets.get(currentPage.key)?.map.size ?? 0;
 }
 
+export function currentSeenEntries(): SeenPageEntry[] {
+  const m = seenPage.get(currentPage.key);
+  return m ? Array.from(m.values()) : [];
+}
+
+export function foldedSeenCount(): number {
+  return currentSeenEntries().filter((e) => e.state.fold).length;
+}
+
+/** 抽屉里的「恢复显示」：移除刷过记录并让行重新出现。 */
+export function forgetSeenTopic(id: number): void {
+  forgetSeen(id);
+  seenPage.get(currentPage.key)?.delete(id);
+  seenSig = '';
+  window.dispatchEvent(new Event('ldf:seen'));
+  scheduleDomPass();
+}
+
+function commitSeenPage(key: string, next: Map<number, SeenPageEntry>): void {
+  const sig =
+    `${key}|` +
+    Array.from(next.values())
+      .map((e) => `${e.topic.id}:${e.state.kind}:${e.state.newReplies}:${e.state.fold}`)
+      .join(',');
+  const isCurrent = key === currentPage.key;
+  if (isCurrent && sig === seenSig) return;
+  if (!seenPage.has(key) && seenPage.size >= 50) {
+    const first = seenPage.keys().next().value;
+    if (typeof first === 'string') seenPage.delete(first);
+  }
+  seenPage.set(key, next);
+  if (!isCurrent) return;
+  seenSig = sig;
+  window.dispatchEvent(new Event('ldf:seen'));
+}
+
 export function getCurrentPage(): PageInfo {
   return currentPage;
 }
@@ -97,9 +140,10 @@ function needsPayload(pg: PageInfo, cfg: Config): boolean {
 }
 
 export function syncCurrentPage(): void {
-  currentPage = pageContext(location.href);
-  // 翻页后重新允许折叠：当前页刚曝光过的行只在本页会话里保持展开。
-  clearSeenJustNow();
+  const next = pageContext(location.href);
+  // 只有真正换页时才重置“本页刚刷过”的临时保护；同页刷新不清。
+  if (next.key !== currentPage.key) clearSeenJustNow();
+  currentPage = next;
 }
 
 export function processTopicList(
@@ -160,6 +204,19 @@ export function processTopicList(
       else keep.push(topic);
     }
     body.splice(0, body.length, ...keep);
+  }
+
+  // 预载 / 接口数据比 DOM 更早、更全：先登记本批可见主题，DOM 行还没渲染
+  // （例如 Horizon 主题）时，顶栏按钮和抽屉也能立即用。DOM 扫描结果随后会覆盖它。
+  if (seenRuntimeActive(cfg)) {
+    const prev = seenPage.get(pg.key);
+    const next = prev ? new Map(prev) : new Map<number, SeenPageEntry>();
+    for (const topic of [...body, ...folded]) {
+      if (!topic || typeof topic.id !== 'number') continue;
+      const st = seenStateFor(topic);
+      if (st.kind !== 'new') next.set(topic.id, { topic, state: st });
+    }
+    commitSeenPage(pg.key, next);
   }
 
   highlights.sort((a, b) => a.rank - b.rank);
@@ -248,6 +305,7 @@ function domPass(): void {
   const ctx = createDecideCtx(cfg.lexicons, cfg.exemptions);
   const map = host.getCatMap();
   let bucketChanged = false;
+  const nextSeen = new Map<number, SeenPageEntry>();
 
   const decorate = (row: HTMLElement, topic: Topic | null, allowFold = true): void => {
     if (!topic) {
@@ -257,9 +315,16 @@ function domPass(): void {
     decorateRow(row, topic, cfg, map, { allowFold });
   };
 
-  document.querySelectorAll<HTMLElement>('tr[data-topic-id], .topic-list-item[data-topic-id]').forEach((row) => {
+  const trackSeen = (topic: Topic | null): void => {
+    if (!seenOn || !topic) return;
+    const st = seenStateFor(topic);
+    if (st.kind !== 'new') nextSeen.set(topic.id, { topic, state: st });
+  };
+
+  const rows = topicRows();
+  for (const row of rows) {
     const id = parseInt(row.getAttribute('data-topic-id') || '', 10);
-    if (!Number.isFinite(id)) return;
+    if (!Number.isFinite(id)) continue;
     if (bucket?.map.has(id)) {
       const entry = bucket.map.get(id)!;
       if (preview) {
@@ -269,12 +334,12 @@ function domPass(): void {
         hideRow(row);
         clearRowMarks(row);
       }
-      return;
+      continue;
     }
     if (hlMap?.has(id)) {
       paintRow(row, hlMap.get(id)!);
       decorate(row, topicForRow(row, id), false);
-      return;
+      continue;
     }
     const known = decided.get(id);
     if (known) {
@@ -290,19 +355,22 @@ function domPass(): void {
         paintRow(row, known.color || '#1ca551');
         decorate(row, topicForRow(row, id), false);
       } else {
-        decorate(row, topicForRow(row, id));
+        const topic = topicForRow(row, id);
+        decorate(row, topic);
+        trackSeen(topic);
       }
-      return;
+      continue;
     }
 
     const topic = topicForRow(row, id);
     if (!topic) {
       clearRowMarks(row);
-      return;
+      continue;
     }
     if (!hasRules) {
       decorate(row, topic);
-      return;
+      trackSeen(topic);
+      continue;
     }
     const d = decide(topic, state, currentPage, ctx);
     if (d.kind === 'filter') {
@@ -330,9 +398,13 @@ function domPass(): void {
     } else {
       decided.set(id, { kind: 'keep' });
       decorate(row, topic);
+      trackSeen(topic);
     }
-  });
+  }
 
+  // 一行都没找到时不覆盖：接口层登记的列表在非标准主题（如 Horizon）里仍然可用。
+  if (!seenOn) commitSeenPage(currentPage.key, new Map());
+  else if (rows.length > 0) commitSeenPage(currentPage.key, nextSeen);
   if (bucketChanged) host.onBucketChange();
 }
 
