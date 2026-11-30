@@ -1,4 +1,5 @@
 import { app } from '../context';
+import { type Affinity, interestReady, loadInterestProfile, topAffinities } from '../interest';
 import { type CategoryRecord, categoryNameOf } from '../page';
 import { RULE_COLORS } from '../presets';
 import { PROFILES } from '../profiles';
@@ -6,7 +7,7 @@ import { exportJSON, getConfig } from '../store';
 import type { Rule, RuleWhen } from '../types';
 import { escAttr, escHtml } from './common';
 
-export type Tab = 'rules' | 'lexicons' | 'data';
+export type Tab = 'rules' | 'lexicons' | 'interest' | 'data';
 
 function renderProfiles(): string {
   return (
@@ -88,7 +89,7 @@ export function renderTabs(activeTab: Tab): string {
     '">' +
     label +
     '</button>';
-  return `<div class="ldf-tabs" role="tablist">${t('rules', '规则')}${t('lexicons', '词库')}${t('data', '数据')}</div>`;
+  return `<div class="ldf-tabs" role="tablist">${t('rules', '规则')}${t('lexicons', '词库')}${t('interest', '兴趣')}${t('data', '数据')}</div>`;
 }
 
 export function renderRulesTab(): string {
@@ -162,9 +163,83 @@ export function renderLexiconsTab(): string {
   );
 }
 
+function affinityChips(items: Affinity[], empty: string): string {
+  if (!items.length) return `<span class="ldf-hint">${empty}</span>`;
+  return items
+    .map(
+      (item) =>
+        '<span class="ldf-interest-chip"><span>' +
+        (item.kind === 'category' ? '板块' : '标签') +
+        ' · ' +
+        escHtml(item.label) +
+        '</span><em>' +
+        (item.value > 0 ? '+' : '') +
+        item.value.toFixed(1) +
+        '</em></span>',
+    )
+    .join('');
+}
+
+export function renderInterestTab(): string {
+  const profile = loadInterestProfile();
+  const ready = interestReady(profile);
+  const map = app().getCatMap();
+  const top = topAffinities(profile, map);
+  const remain = Math.max(0, 3 - profile.events);
+  const mode = (value: 'off' | 'highlight' | 'sort', label: string): string =>
+    '<label><input type="radio" name="ldf-interest-mode" value="' +
+    value +
+    '"' +
+    (profile.mode === value ? ' checked' : '') +
+    '><span>' +
+    label +
+    '</span></label>';
+  return (
+    '<div class="ldf-field"><label>兴趣模式</label><div class="ldf-seg">' +
+    mode('off', '关闭') +
+    mode('highlight', '标记推荐') +
+    mode('sort', '推荐优先') +
+    '</div><div class="ldf-hint">' +
+    (profile.mode === 'off'
+      ? '已关闭：不再记录新行为，已有画像保留。'
+      : ready
+        ? '已生效：列表中的高兴趣主题会显示「为你推荐」，悬停徽标可看原因。'
+        : `学习中：再记录 ${remain} 次行为后开始标记推荐。打开主题、停留、点赞、收藏或点击「感兴趣/少看」都会计入。`) +
+    '</div></div>' +
+    '<div class="ldf-interest-stats">' +
+    '<div class="ldf-interest-stat"><b>' +
+    profile.events +
+    '</b><span>次本地行为</span></div>' +
+    '<div class="ldf-interest-stat"><b>' +
+    Object.keys(profile.rated).length +
+    '</b><span>条手动反馈</span></div>' +
+    '<div class="ldf-interest-stat"><b>' +
+    (ready ? '已生效' : '学习中') +
+    '</b><span>' +
+    (ready ? '会参与列表标记' : '需要至少 3 次行为') +
+    '</span></div>' +
+    '</div>' +
+    '<div class="ldf-interest-cols">' +
+    '<div class="ldf-interest-col"><b>常看</b>' +
+    affinityChips(top.positive, '还没有明显偏好，点几条「感兴趣」试试。') +
+    '</div>' +
+    '<div class="ldf-interest-col"><b>少看</b>' +
+    affinityChips(top.negative, '还没有负向偏好。') +
+    '</div>' +
+    '</div>' +
+    '<div class="ldf-field"><div class="ldf-hint">评分由板块/标签偏好、标题信号与热度组成；兴趣模式只影响标记与排序，不会直接隐藏主题。所有数据只写在本机，不上传，也不包含帖子正文。</div>' +
+    '<div class="ldf-inline" style="margin-top:8px"><button type="button" class="ldf-btn" data-act="interest-reset">清空学习记录</button><span class="ldf-hint">规则、词库和豁免不受影响。</span></div></div>'
+  );
+}
+
 export function renderDataTab(): string {
   const cfg = getConfig();
   return (
+    '<div class="ldf-field"><label>分享码</label><div class="ldf-hint">把规则和词库压成一段可粘贴的码，方便分享给朋友或在其他设备恢复。默认不包含兴趣画像；勾选后只附带板块/标签偏好，不含浏览记录和手动标记。</div>' +
+    '<textarea class="ldf-textarea" id="ldf-share-out" readonly placeholder="点击「生成分享码」"></textarea>' +
+    '<div class="ldf-inline" style="margin-top:8px"><button type="button" class="ldf-btn ldf-primary" data-act="gen-share">生成分享码</button><button type="button" class="ldf-btn" data-act="copy-share">复制分享码</button><label class="ldf-cat-item"><input type="checkbox" id="ldf-share-interest"> 包含兴趣画像</label></div>' +
+    '<textarea class="ldf-textarea" id="ldf-share-in" placeholder="粘贴分享码后点击导入" style="margin-top:10px"></textarea>' +
+    '<div class="ldf-inline" style="margin-top:8px"><button type="button" class="ldf-btn" data-act="import-share">导入分享码</button><span class="ldf-hint">导入会覆盖当前规则与词库；兴趣画像会与本地记录合并。</span></div></div>' +
     '<div class="ldf-field"><label>导出配置</label><textarea class="ldf-textarea" id="ldf-export" readonly>' +
     escHtml(exportJSON()) +
     '</textarea><div class="ldf-inline"><button type="button" class="ldf-btn" data-act="copy-export">复制导出内容</button><span class="ldf-hint">可粘贴保存，或在其他浏览器 / 设备导入。</span></div></div>' +

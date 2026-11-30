@@ -1,7 +1,9 @@
 import { app } from '../context';
 import { hasAnyCondition } from '../engine';
+import { exportInterestShare, mergeInterestShare, resetInterestLearning, setInterestMode } from '../interest';
 import { newRuleId, RULE_COLORS } from '../presets';
 import { applyProfile, type ProfileId } from '../profiles';
+import { decodeShare, encodeShare, type SharePayload } from '../share';
 import { getConfig, importJSON, resetLexicons, resetPresets } from '../store';
 import type { Rule, RuleWhen } from '../types';
 import { copyText, splitList, toast, trapFocus } from './common';
@@ -10,6 +12,7 @@ import {
   renderEditor,
   renderFooter,
   renderHeader,
+  renderInterestTab,
   renderLexiconsTab,
   renderRulesTab,
   renderTabs,
@@ -94,7 +97,7 @@ function buildModal(): HTMLDivElement {
   return el;
 }
 
-export function openSettings(): void {
+export function openSettings(startTab: Tab = 'rules'): void {
   buildModal();
   const cfg = getConfig();
   if (!cfg.onboardingDone) {
@@ -102,7 +105,7 @@ export function openSettings(): void {
     cfg.onboardingDone = true;
     app().save();
   }
-  tab = 'rules';
+  tab = startTab;
   editing = null;
   renderBox();
   if (modal && !modal.classList.contains('ldf-open')) {
@@ -148,7 +151,9 @@ function renderBox(): void {
         ? renderRulesTab()
         : tab === 'lexicons'
           ? renderLexiconsTab()
-          : renderDataTab()) +
+          : tab === 'interest'
+            ? renderInterestTab()
+            : renderDataTab()) +
     '</div>' +
     renderFooter(inEditor) +
     '</div>';
@@ -201,6 +206,7 @@ function bindBox(inEditor: boolean): void {
   }
   if (tab === 'rules') bindRulesTab();
   else if (tab === 'lexicons') bindLexiconsTab();
+  else if (tab === 'interest') bindInterestTab();
   else bindDataTab();
 }
 
@@ -441,11 +447,35 @@ function bindLexiconsTab(): void {
   });
 }
 
+function bindInterestTab(): void {
+  const box = modal!;
+  box.querySelectorAll<HTMLInputElement>('input[name="ldf-interest-mode"]').forEach((radio) => {
+    radio.addEventListener('change', () => {
+      if (!radio.checked) return;
+      setInterestMode(radio.value as 'off' | 'highlight' | 'sort');
+      renderBox();
+      window.dispatchEvent(new Event('ldf:refresh'));
+      toast(radio.value === 'off' ? '已关闭兴趣学习，已有画像保留' : '兴趣模式已更新，刷新页面后完全生效');
+    });
+  });
+  box.querySelector('[data-act="interest-reset"]')?.addEventListener('click', () => {
+    if (!confirm('清空本地兴趣学习记录？规则、词库和豁免不受影响。')) return;
+    resetInterestLearning();
+    renderBox();
+    window.dispatchEvent(new Event('ldf:refresh'));
+    toast('兴趣记录已清空');
+  });
+}
+
 function bindDataTab(): void {
   const box = modal!;
-  box.querySelector('[data-act="copy-export"]')?.addEventListener('click', async () => {
-    const ta = box.querySelector<HTMLTextAreaElement>('#ldf-export');
+  const copyArea = async (selector: string): Promise<void> => {
+    const ta = box.querySelector<HTMLTextAreaElement>(selector);
     if (!ta) return;
+    if (!ta.value.trim()) {
+      toast('没有可复制的内容');
+      return;
+    }
     ta.select();
     try {
       if (document.execCommand('copy')) {
@@ -457,6 +487,51 @@ function bindDataTab(): void {
     }
     if (await copyText(ta.value)) toast('已复制到剪贴板');
     else toast('复制失败，请手动全选复制');
+  };
+
+  box.querySelector('[data-act="gen-share"]')?.addEventListener('click', () => {
+    const cfg = getConfig();
+    const payload: SharePayload = { v: 1, rules: cfg.rules, lexicons: cfg.lexicons };
+    if (box.querySelector<HTMLInputElement>('#ldf-share-interest')?.checked === true) {
+      payload.interest = exportInterestShare();
+    }
+    const ta = box.querySelector<HTMLTextAreaElement>('#ldf-share-out');
+    if (ta) ta.value = encodeShare(payload);
+    toast('分享码已生成');
+  });
+  box.querySelector('[data-act="copy-share"]')?.addEventListener('click', () => {
+    void copyArea('#ldf-share-out');
+  });
+  box.querySelector('[data-act="import-share"]')?.addEventListener('click', () => {
+    const code = box.querySelector<HTMLTextAreaElement>('#ldf-share-in')?.value || '';
+    if (!code.trim()) {
+      toast('请先粘贴分享码');
+      return;
+    }
+    const decoded = decodeShare(code);
+    if (!decoded.ok) {
+      toast(`导入失败：${decoded.error}`);
+      return;
+    }
+    if (!confirm('导入分享码会覆盖当前规则与词库，兴趣画像会合并。确定？')) return;
+    const payload = decoded.payload;
+    if (payload.rules || payload.lexicons) {
+      const input: Record<string, unknown> = {};
+      if (payload.rules) input.rules = payload.rules;
+      if (payload.lexicons) input.lexicons = payload.lexicons;
+      const r = importJSON(JSON.stringify(input));
+      if (!r.ok) {
+        toast(`导入失败：${r.error}`);
+        return;
+      }
+    }
+    if (payload.interest) mergeInterestShare(payload.interest);
+    app().recompile();
+    refreshAll();
+    toast('分享码已导入，刷新页面后完全生效');
+  });
+  box.querySelector('[data-act="copy-export"]')?.addEventListener('click', () => {
+    void copyArea('#ldf-export');
   });
   box.querySelector('[data-act="import"]')?.addEventListener('click', () => {
     const text = box.querySelector<HTMLTextAreaElement>('#ldf-import')?.value || '';

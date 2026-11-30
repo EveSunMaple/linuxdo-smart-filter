@@ -50,6 +50,26 @@ export const CSS = `
 .ldf-profile b { font-size: 13.5px; }
 .ldf-profile span { font-size: 12px; color: var(--ldf-muted); }
 .ldf-profile em { font-style: normal; font-size: 11.5px; color: var(--ldf-muted); line-height: 1.45; }
+.ldf-interest-wrap { display: inline-flex; align-items: center; gap: 5px; margin-left: 7px; vertical-align: middle; }
+.ldf-interest-badge { display: inline-flex; align-items: center; white-space: nowrap; font-size: 11px; line-height: 18px; padding: 0 7px; border-radius: 999px; color: var(--ldf-accent); background: var(--ldf-accent-soft); border: 1px solid color-mix(in srgb, var(--ldf-accent) 30%, transparent); cursor: help; }
+.ldf-interest-badge.ldf-interest-cold { color: var(--ldf-muted); background: var(--ldf-chip); border-color: var(--ldf-border); }
+.ldf-interest-actions { display: inline-flex; gap: 3px; opacity: 0; transition: opacity .12s; }
+tr:hover .ldf-interest-actions, .ldf-interest-actions:focus-within { opacity: 1; }
+.ldf-interest-btn { font: inherit; font-size: 11px; line-height: 18px; padding: 0 6px; color: var(--ldf-muted); background: var(--ldf-bg); border: 1px solid var(--ldf-border); border-radius: 999px; cursor: pointer; transition: color .12s, border-color .12s, background-color .12s; }
+.ldf-interest-btn.like:hover { color: var(--ldf-success); border-color: color-mix(in srgb, var(--ldf-success) 45%, var(--ldf-border)); }
+.ldf-interest-btn.dislike:hover { color: var(--ldf-danger); border-color: color-mix(in srgb, var(--ldf-danger) 45%, var(--ldf-border)); }
+.ldf-interest-btn.ldf-on { color: var(--ldf-accent); border-color: var(--ldf-accent); background: var(--ldf-accent-soft); font-weight: 600; }
+.ldf-interest-btn:disabled { cursor: default; opacity: .65; }
+.ldf-interest-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-bottom: 14px; }
+.ldf-interest-stat { padding: 10px 8px; text-align: center; border: 1px solid var(--ldf-border); border-radius: var(--ldf-radius); background: var(--ldf-chip); }
+.ldf-interest-stat b { display: block; font-size: 18px; color: var(--ldf-accent); }
+.ldf-interest-stat span { font-size: 11.5px; color: var(--ldf-muted); }
+.ldf-interest-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin-bottom: 14px; }
+.ldf-interest-col { display: flex; flex-direction: column; gap: 6px; padding: 10px; border: 1px solid var(--ldf-border); border-radius: var(--ldf-radius); }
+.ldf-interest-col > b { font-size: 13px; }
+.ldf-interest-chip { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 3px 7px; background: var(--ldf-chip); border-radius: var(--ldf-radius); font-size: 12px; }
+.ldf-interest-chip em { font-style: normal; color: var(--ldf-muted); }
+@media (hover: none) { .ldf-interest-actions { opacity: 1; } }
 #ldf-welcome { position: fixed; inset: 0; z-index: 99998; display: flex; align-items: center; justify-content: center; padding: 18px; background: rgba(0, 0, 0, .45); opacity: 0; transition: opacity .18s; accent-color: var(--ldf-accent); }
 #ldf-welcome.ldf-welcome-open { opacity: 1; }
 .ldf-welcome-card { width: min(560px, 100%); max-height: calc(100vh - 36px); overflow: auto; background: var(--ldf-bg); color: var(--ldf-fg); border: 1px solid var(--ldf-border); border-radius: var(--ldf-radius-large); padding: 20px; box-shadow: var(--ldf-shadow-modal); }
@@ -162,9 +182,9 @@ tr.ldf-highlight .title { color: inherit; }
 tr.ldf-would-filter { opacity: .55; box-shadow: inset 3px 0 0 color-mix(in srgb, var(--ldf-danger) 55%, transparent); transition: opacity .12s; }
 tr.ldf-would-filter:hover { opacity: .82; }
 .topic-list.--d-topic-cards tr.ldf-would-filter { box-shadow: inset 3px 0 0 color-mix(in srgb, var(--ldf-danger) 55%, transparent); }
-.ldf-btn:focus-visible, .ldf-icon-btn:focus-visible, .ldf-count-btn:focus-visible, .ldf-profile:focus-visible, .ldf-tab:focus-visible, .ldf-mini:focus-visible, .ldf-drawer-close:focus-visible, .ldf-modal-close:focus-visible, .ldf-switch input:focus-visible + .ldf-slider, .ldf-seg label:has(input:focus-visible) { outline: 2px solid var(--ldf-accent); outline-offset: 1px; }
+.ldf-btn:focus-visible, .ldf-icon-btn:focus-visible, .ldf-count-btn:focus-visible, .ldf-profile:focus-visible, .ldf-tab:focus-visible, .ldf-mini:focus-visible, .ldf-drawer-close:focus-visible, .ldf-modal-close:focus-visible, .ldf-switch input:focus-visible + .ldf-slider, .ldf-seg label:has(input:focus-visible), .ldf-interest-btn:focus-visible { outline: 2px solid var(--ldf-accent); outline-offset: 1px; }
 @media (prefers-reduced-motion: reduce) {
-  .ldf-drawer-panel, .ldf-drawer-overlay, .ldf-toast, .ldf-btn, .ldf-icon-btn, .ldf-count-btn, .ldf-profile, .ldf-tab, .ldf-mini, .ldf-slider, .ldf-slider::after, #ldf-welcome, tr.ldf-would-filter { transition: none; }
+  .ldf-drawer-panel, .ldf-drawer-overlay, .ldf-toast, .ldf-btn, .ldf-icon-btn, .ldf-count-btn, .ldf-profile, .ldf-tab, .ldf-mini, .ldf-slider, .ldf-slider::after, .ldf-interest-actions, .ldf-interest-btn, #ldf-welcome, tr.ldf-would-filter { transition: none; }
 }
 @media (max-width: 640px) {
   #ldf-modal { padding: 0; }

@@ -7,6 +7,7 @@ import { getConfig, loadConfig, saveConfig } from './store';
 import { installBucketBar } from './ui/bucket-bar';
 import { injectStyles, toast } from './ui/common';
 import { openDrawer } from './ui/drawer';
+import { installInterestTracking } from './ui/interest-ui';
 import { installOnboarding } from './ui/onboarding';
 import { openSettings } from './ui/settings';
 import { CSS } from './ui/styles';
@@ -75,6 +76,7 @@ function boot(): void {
   installTopbarListeners();
   installBucketBar();
   installOnboarding();
+  installInterestTracking();
   void installInterceptors(host);
 
   const onReady = (): void => {
@@ -86,7 +88,8 @@ function boot(): void {
   else onReady();
 
   try {
-    GM_registerMenuCommand('打开 LinuxDo 智能降噪设置', openSettings);
+    GM_registerMenuCommand('打开 LinuxDo 智能降噪设置', () => openSettings());
+    GM_registerMenuCommand('查看本地兴趣画像', () => openSettings('interest'));
     GM_registerMenuCommand('查看已过滤列表', openDrawer);
     GM_registerMenuCommand('暂停 / 启用降噪', () => {
       const cfg = getConfig();
